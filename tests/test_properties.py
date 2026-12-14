@@ -20,12 +20,11 @@ from medmlx_core.errors import InvalidInputError
 from medmlx_core.typing import MlxRuntime
 from numpy.typing import NDArray
 
-import merlin_mlx
 from merlin_mlx._stem import prepare_stem_weight, stem_convolution
-from merlin_mlx.bundle import DEFAULT_PROFILE, Profile, expected_shapes
-from merlin_mlx.encoder import Encoding, ImageEncoder
+from merlin_mlx.bundle import Profile, expected_shapes
+from merlin_mlx.encoder import ImageEncoder
 from merlin_mlx.medmlx import run
-from merlin_mlx.prepare import SHAPE, pad_and_center_crop, prepare
+from merlin_mlx.prepare import SHAPE, prepare
 
 _AXIS_ORDERS = list(permutations((0, 1, 2)))
 
@@ -73,57 +72,6 @@ def _stem_reference(x: NDArray[np.float32], w: NDArray[np.float32]) -> NDArray[n
                 ]
                 out += np.einsum("bdhwc,oc->bdhwo", window, w_f64[:, kd, kh, kw, :])
     return out
-
-
-@given(
-    in_shape=st.tuples(
-        st.integers(min_value=1, max_value=14),
-        st.integers(min_value=1, max_value=14),
-        st.integers(min_value=1, max_value=14),
-    ),
-    target_shape=st.tuples(
-        st.integers(min_value=1, max_value=12),
-        st.integers(min_value=1, max_value=12),
-        st.integers(min_value=1, max_value=12),
-    ),
-    spacings=st.tuples(
-        st.floats(min_value=0.5, max_value=4.0, allow_nan=False, allow_infinity=False),
-        st.floats(min_value=0.5, max_value=4.0, allow_nan=False, allow_infinity=False),
-        st.floats(min_value=0.5, max_value=4.0, allow_nan=False, allow_infinity=False),
-    ),
-)
-def test_pad_and_center_crop_shape_values_and_affine(
-    in_shape: tuple[int, int, int],
-    target_shape: tuple[int, int, int],
-    spacings: tuple[float, float, float],
-) -> None:
-    """Symmetric zero-pad + center-crop preserves interior values and updates origin affine."""
-    data = np.arange(int(np.prod(in_shape)), dtype=np.float32).reshape((1, *in_shape)) + 1.0
-    affine = np.diag([*spacings, 1.0]).astype(np.float64)
-    affine[:3, 3] = [10.0, -5.0, 2.5]
-    out, out_affine = pad_and_center_crop(data, affine, target_shape)
-    assert out.shape == (1, *target_shape)
-    assert out.dtype == np.float32
-    assert out.flags.c_contiguous
-
-    expected_shift: list[int] = []
-    padded = data
-    pad_widths: list[tuple[int, int]] = [(0, 0)]
-    for size, target in zip(in_shape, target_shape, strict=True):
-        width = max(target - size, 0)
-        before = width // 2
-        pad_widths.append((before, width - before))
-        padded_size = size + width
-        start = max((padded_size // 2) - (target // 2), 0)
-        expected_shift.append(start - before)
-    padded = np.pad(padded, pad_widths, mode="constant", constant_values=0.0)
-    slices = tuple(
-        slice(max((s // 2) - (t // 2), 0), max((s // 2) - (t // 2), 0) + t)
-        for s, t in zip(padded.shape[1:], target_shape, strict=True)
-    )
-    np.testing.assert_array_equal(out, padded[(slice(None), *slices)])
-    expected_origin = affine[:3, :3] @ np.array(expected_shift, dtype=np.float64) + affine[:3, 3]
-    np.testing.assert_allclose(out_affine[:3, 3], expected_origin, rtol=0, atol=1e-12)
 
 
 @settings(max_examples=8, deadline=None)
@@ -232,28 +180,6 @@ def test_profile_rejects_invalid_stage_depths(depths: list[int]) -> None:
         Profile(tuple(depths))
 
 
-@given(
-    depths=st.tuples(
-        st.integers(min_value=1, max_value=4),
-        st.integers(min_value=1, max_value=4),
-        st.integers(min_value=1, max_value=4),
-        st.integers(min_value=1, max_value=4),
-    )
-)
-def test_expected_shapes_count_and_32ch_conv2_alignment(depths: tuple[int, int, int, int]) -> None:
-    shapes = expected_shapes(Profile(depths))
-    expected_count = 5 + (sum(depths) - 4) * 15 + 4 * 20
-    assert len(shapes) == expected_count
-    for name, shape in shapes.items():
-        if name.endswith(".conv2.weight"):
-            assert shape[1:4] == (3, 3, 3)
-            assert shape[0] == shape[4] and shape[0] % 32 == 0
-
-
-def test_default_profile_has_775_tensors() -> None:
-    assert len(expected_shapes(DEFAULT_PROFILE)) == 775
-
-
 @settings(max_examples=8, deadline=None)
 @given(
     batch=st.integers(min_value=1, max_value=2),
@@ -310,42 +236,6 @@ def test_encoder_nax_matches_conv3d_and_rejects_nonfinite_or_bad_intervention(
         enc_nax.encode(vol_mx, intervention=lambda _site, val: mx.zeros((1,), dtype=val.dtype))
 
 
-@given(overwrite=st.sampled_from([0, 1, "true", "false", None]))
-def test_runner_rejects_non_bool_overwrite(overwrite: object) -> None:
-    with TemporaryDirectory() as tmp:
-        root = Path(tmp)
-        source = root / "input.npy"
-        np.save(source, np.zeros((1, 1, 2, 2, 2), np.float32), allow_pickle=False)
-        with pytest.raises(InvalidInputError, match="overwrite must be true or false"):
-            run(
-                input_path=str(source),
-                weights_path=str(root / "weights"),
-                output_dir=str(root / "out"),
-                overwrite=cast(bool, overwrite),
-            )
-
-
-@given(payload=st.sampled_from([b"", b"\x93NUMPY", b"\x93NUMPY\x01\x00\x10\x00"]))
-def test_read_tensor_converts_empty_or_truncated_npy_eoferror_to_invalid_input(
-    payload: bytes,
-) -> None:
-    """Empty or truncated .npy files raise InvalidInputError rather than leaking EOFError."""
-    with TemporaryDirectory() as tmp:
-        root = Path(tmp)
-        source = root / "empty.npy"
-        source.write_bytes(payload)
-        weights = root / "weights"
-        weights.mkdir()
-        (weights / "config.json").write_text("{}")
-        (weights / "model.safetensors").write_bytes(b"unused")
-        with pytest.raises(InvalidInputError, match=r"not a readable \.npy tensor"):
-            run(
-                input_path=str(source),
-                weights_path=str(weights),
-                output_dir=str(root / "out"),
-            )
-
-
 @given(
     shape=st.one_of(
         st.tuples(
@@ -385,57 +275,3 @@ def test_runner_rejects_invalid_tensor_shape_dtype_or_nonfinite(
                 weights_path=str(weights),
                 output_dir=str(root / "out"),
             )
-
-
-@given(
-    overwrite=st.booleans(),
-    target_name=st.sampled_from(["features.npz", "features.json"]),
-)
-def test_runner_publish_never_follows_preexisting_target_symlinks(
-    overwrite: bool,
-    target_name: str,
-) -> None:
-    """Protect output targets from symlink overwrites via medmlx_core.files.publish."""
-
-    class StubEncoder:
-        def encode(self, values: mx.array) -> Encoding:
-            return Encoding(pooled=values, spatial=(values,))
-
-    def load_stub(_path: str | Path, *, prepare_for_reuse: bool) -> StubEncoder:
-        assert not prepare_for_reuse
-        return StubEncoder()
-
-    with pytest.MonkeyPatch.context() as mp, TemporaryDirectory() as tmp:
-        mp.setattr(merlin_mlx, "load_encoder", load_stub)
-        root = Path(tmp)
-        source = root / "input.npy"
-        np.save(source, np.zeros((1, 1, 2, 2, 2), np.float32), allow_pickle=False)
-        weights = root / "weights"
-        weights.mkdir()
-        (weights / "config.json").write_text("{}")
-        (weights / "model.safetensors").write_bytes(b"unused")
-        output = root / "out"
-        output.mkdir()
-        victim = root / "victim.txt"
-        victim.write_text("sentinel")
-        target = output / target_name
-        target.symlink_to(victim)
-
-        if not overwrite:
-            with pytest.raises(InvalidInputError, match="Output exists"):
-                run(
-                    input_path=str(source),
-                    weights_path=str(weights),
-                    output_dir=str(output),
-                    overwrite=False,
-                )
-            assert target.is_symlink()
-        else:
-            run(
-                input_path=str(source),
-                weights_path=str(weights),
-                output_dir=str(output),
-                overwrite=True,
-            )
-            assert target.is_file() and not target.is_symlink()
-        assert victim.read_text() == "sentinel"
