@@ -1,0 +1,82 @@
+"""CT preparation geometry, HU mapping and metadata admission contracts."""
+
+import importlib
+import json
+from collections.abc import Callable
+from pathlib import Path
+from typing import cast
+
+import numpy as np
+import pytest
+from numpy.typing import NDArray
+
+from merlin_mlx.prepare import prepare
+
+
+def test_ct_preparation_preserves_physical_axes_hu_and_zero_padding(tmp_path: Path) -> None:
+    """A lossless LPS reorientation must produce the same independently placed HU slab."""
+    nib = importlib.import_module("nibabel")
+    create = cast(Callable[[NDArray[np.float32], NDArray[np.float64]], object], nib.Nifti1Image)
+    save = cast(Callable[[object, Path], None], nib.save)
+    slab = np.broadcast_to(np.array([-2000, 0, 2000], np.float32)[:, None, None], (3, 5, 7))
+    metadata = tmp_path / "ct.json"
+    metadata.write_text(
+        json.dumps({"Modality": "CT", "IntensityUnits": "HU", "SpatialUnits": "mm"})
+    )
+    expected = np.zeros((1, 1, 224, 224, 160), np.float32)
+    expected[0, 0, 110:113, 109:114, 76:83] = np.broadcast_to(
+        np.array([0, 0.5, 1], np.float32)[:, None, None], slab.shape
+    )
+    for orientation in ("RAS", "LPS"):
+        source, output = tmp_path / f"{orientation}.nii.gz", tmp_path / f"{orientation}.npy"
+        affine = np.diag([1.5, 1.5, 3.0, 1.0])
+        values = slab
+        if orientation == "LPS":
+            values = slab[::-1, ::-1]
+            affine[0, 0], affine[1, 1] = -1.5, -1.5
+            affine[0, 3], affine[1, 3] = 3, 6
+        save(create(values, affine), source)
+        record = prepare(source, metadata_path=metadata, output_path=output)
+        np.testing.assert_array_equal(np.load(output, allow_pickle=False), expected)
+        assert record["input_shape"] == list(expected.shape)
+        assert json.loads(output.with_suffix(".json").read_text()) == record
+        with pytest.raises(FileExistsError):
+            prepare(source, metadata_path=metadata, output_path=output)
+
+
+@pytest.mark.parametrize("modality, units", [("MR", "HU"), ("CT", "arbitrary"), (None, "HU")])
+def test_preparation_requires_ct_and_hu_evidence(
+    tmp_path: Path, modality: str | None, units: str
+) -> None:
+    metadata = tmp_path / "source.json"
+    metadata.write_text(json.dumps({"Modality": modality, "IntensityUnits": units}))
+    with pytest.raises(ValueError, match="Modality=CT and IntensityUnits=HU"):
+        prepare(
+            tmp_path / "source.nii.gz", metadata_path=metadata, output_path=tmp_path / "out.npy"
+        )
+
+
+@pytest.mark.parametrize("case", ["4D", "complex", "nonfinite", "unknown units", "shear"])
+def test_preparation_refuses_unsupported_image_contracts(tmp_path: Path, case: str) -> None:
+    """Refuse unusable data/geometry before publishing a prepared tensor."""
+    nib = importlib.import_module("nibabel")
+    create = cast(Callable[[NDArray[np.generic], NDArray[np.float64]], object], nib.Nifti1Image)
+    save = cast(Callable[[object, Path], None], nib.save)
+    source, output = tmp_path / "source.nii.gz", tmp_path / "out.npy"
+    values: NDArray[np.generic] = np.zeros((3, 4, 5, 2) if case == "4D" else (3, 4, 5), np.float32)
+    affine = np.diag([1.5, 1.5, 3.0, 1.0])
+    if case == "complex":
+        values = values.astype(np.complex64) + 1j
+    if case == "nonfinite":
+        values.flat[0] = np.nan
+    if case == "shear":
+        affine[0, 1] = 0.25
+    save(create(values, affine), source)
+    metadata = tmp_path / "source.json"
+    fields = {"Modality": "CT", "IntensityUnits": "HU"}
+    if case != "unknown units":
+        fields["SpatialUnits"] = "mm"
+    metadata.write_text(json.dumps(fields))
+    with pytest.raises(ValueError):
+        prepare(source, metadata_path=metadata, output_path=output)
+    assert not output.exists()

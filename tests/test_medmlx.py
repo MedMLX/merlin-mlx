@@ -1,0 +1,199 @@
+"""Runner refusals; hermetic, no weights or reference checkout."""
+
+from pathlib import Path
+from typing import cast
+
+import numpy as np
+import pytest
+from medmlx_core.errors import InvalidInputError
+from medmlx_core.outputs import validate_outputs
+
+from merlin_mlx.medmlx import Selection, run
+
+
+@pytest.mark.parametrize("case", ["missing input", "boolean", "existing output", "tensor shape"])
+def test_extract_refuses_before_loading(tmp_path: Path, case: str) -> None:
+    """Refuse each kind of bad argument with a medmlx_core error before any MLX work."""
+    source = tmp_path / "input.npy"
+    shape = (2, 3) if case == "tensor shape" else (1, 1, 4, 4, 4)
+    if case != "missing input":
+        np.save(source, np.zeros(shape, np.float32), allow_pickle=False)
+    weights = tmp_path / "weights"
+    weights.mkdir()
+    (weights / "config.json").write_text("{}")
+    (weights / "model.safetensors").write_bytes(b"unread")
+    output = tmp_path / "out"
+    if case == "existing output":
+        output.mkdir()
+        (output / "features.npz").write_bytes(b"kept")
+    with pytest.raises(InvalidInputError):
+        run(
+            input_path=str(source),
+            weights_path=str(weights),
+            output_dir=str(output),
+            overwrite=cast(bool, "false") if case == "boolean" else False,
+        )
+
+
+def test_run_writes_validated_outputs_and_metadata(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+
+    import mlx.core as mx
+
+    import merlin_mlx
+    from merlin_mlx.encoder import Encoding
+
+    source = tmp_path / "input.npy"
+    np.save(source, np.zeros((1, 1, 2, 2, 2), np.float32), allow_pickle=False)
+    weights = tmp_path / "weights"
+    weights.mkdir()
+    (weights / "config.json").write_text("{}")
+    (weights / "model.safetensors").write_bytes(b"unused")
+    output = tmp_path / "out"
+
+    class Encoder:
+        def encode(self, values: mx.array) -> Encoding:
+            return Encoding(pooled=values, spatial=(values,))
+
+    def load_encoder(_path: str | Path, *, prepare_for_reuse: bool) -> Encoder:
+        assert not prepare_for_reuse
+        return Encoder()
+
+    monkeypatch.setattr(merlin_mlx, "load_encoder", load_encoder)
+    result = run(input_path=str(source), weights_path=str(weights), output_dir=str(output))
+    _, artifacts = validate_outputs(result)
+    assert {role: item["kind"] for role, item in artifacts.items()} == {
+        "features": "feature_tensor",
+        "metadata": "report",
+    }
+    assert (output / "features.npz").is_file()
+    assert (output / "features.json").is_file()
+    assert json.loads((output / "features.json").read_text()) == result["details"]
+
+
+@pytest.mark.parametrize("suffix", [".nii", ".nii.gz"])
+def test_cohort_matches_prepared_input_and_reuses_encoder(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    suffix: str,
+) -> None:
+    """Exercise real preparation and serialization across mixed cases with one encoder."""
+    import importlib
+    import json
+    from collections.abc import Callable
+
+    import mlx.core as mx
+    from medmlx_core.errors import AssetNotReadyError
+    from numpy.typing import NDArray
+
+    import merlin_mlx
+    from merlin_mlx.encoder import Encoding
+    from merlin_mlx.prepare import prepare
+
+    nib = importlib.import_module("nibabel")
+    create = cast(Callable[[NDArray[np.float32], NDArray[np.float64]], object], nib.Nifti1Image)
+    save = cast(Callable[[object, Path], None], nib.save)
+    volume = tmp_path / ("input" + suffix)
+    save(create(np.zeros((4, 4, 4), np.float32), np.diag([1.5, 1.5, 3.0, 1.0])), volume)
+    metadata = tmp_path / "ct.json"
+    fields = {"Modality": "CT", "IntensityUnits": "HU", "SpatialUnits": "mm"}
+    metadata.write_text(json.dumps({**fields, "free_text": "sensitive"}))
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    (bundle / "config.json").write_text("{}")
+    (bundle / "model.safetensors").write_bytes(b"unused")
+    loads: list[bool] = []
+
+    class Encoder:
+        def encode(self, values: mx.array) -> Encoding:
+            center = values[:, :, 112, 112, 80]
+            return Encoding(pooled=center[None], spatial=(center,) * 4)
+
+    def load_encoder(path: Path, *, prepare_for_reuse: bool) -> Encoder:
+        assert path == bundle.resolve()
+        loads.append(prepare_for_reuse)
+        return Encoder()
+
+    monkeypatch.setattr(merlin_mlx, "load_encoder", load_encoder)
+    direct = merlin_mlx.run(
+        input_path=str(volume),
+        metadata_path=str(metadata),
+        weights_path=str(bundle),
+        output_dir=str(tmp_path / "direct"),
+    )
+    receipt = json.loads(Path(direct["outputs"]["metadata"]).read_text())
+    assert receipt["preparation"]["source_metadata"] == fields
+    assert receipt["input_shape"] == [1, 1, 224, 224, 160]
+    assert "sensitive" not in json.dumps(direct)
+    prepared = tmp_path / "prepared.npy"
+    sidecar = prepare(volume, metadata_path=metadata, output_path=prepared)
+    assert sidecar["source_name"] == volume.name
+    assert sidecar["source_metadata"] == {**fields, "free_text": "sensitive"}
+    with merlin_mlx.load_model(weights_path=str(bundle)) as model:
+        with pytest.raises(InvalidInputError):
+            model.run(
+                input_path=str(volume),
+                metadata_path=str(metadata),
+                output_dir=str(tmp_path / "direct"),
+            )
+        assert loads == [False]
+        first = model.run(
+            input_path=str(volume),
+            metadata_path=str(metadata),
+            output_dir=str(tmp_path / "first"),
+            output_selection="pooled",
+        )
+        second = model.run(input_path=str(prepared), output_dir=str(tmp_path / "second"))
+        assert loads == [False, True]
+        assert "preparation" not in second["details"]
+        assert first["details"]["arrays"] == {"pooled": {"shape": [1, 1, 1], "layout": "1BC"}}
+        with (
+            np.load(first["outputs"]["features"]) as pooled,
+            np.load(second["outputs"]["features"]) as full,
+            np.load(direct["outputs"]["features"]) as baseline,
+        ):
+            assert pooled.files == ["pooled"]
+            assert full.files == ["pooled", "stage.0", "stage.1", "stage.2", "stage.3"]
+            np.testing.assert_array_equal(pooled["pooled"], np.array([[[0.5]]], np.float32))
+            np.testing.assert_array_equal(pooled["pooled"], full["pooled"])
+            for name in full.files:
+                np.testing.assert_array_equal(full[name], baseline[name])
+        (bundle / "config.json").write_text('{"changed":true}')
+        with pytest.raises(AssetNotReadyError, match="changed"):
+            model.run(input_path=str(prepared), output_dir=str(tmp_path / "changed"))
+    model.close()
+    with pytest.raises(RuntimeError, match="closed"):
+        model.run(input_path=str(prepared), output_dir=str(tmp_path / "closed"))
+
+
+def test_rejects_invalid_direct_arguments_before_weight_download(tmp_path: Path) -> None:
+    source = tmp_path / "ct.nii"
+    source.write_bytes(b"invalid")
+    output = tmp_path / "out"
+    metadata = tmp_path / "features.json"
+    metadata.write_text("[]")
+    with pytest.raises(InvalidInputError, match="metadata_path"):
+        run(input_path=str(source), output_dir=str(output))
+    with pytest.raises(InvalidInputError, match="metadata object"):
+        run(input_path=str(source), output_dir=str(output), metadata_path=str(metadata))
+    with pytest.raises(InvalidInputError, match="output_selection"):
+        run(input_path=str(source), output_dir=str(output), output_selection=cast(Selection, "bad"))
+    with pytest.raises(InvalidInputError, match="input"):
+        run(
+            input_path=str(source),
+            output_dir=str(tmp_path),
+            metadata_path=str(metadata),
+            overwrite=True,
+        )
+    assert metadata.read_text() == "[]"
+    metadata.write_text('{"Modality":"CT","IntensityUnits":"HU","SpatialUnits":"mm"}')
+    with pytest.raises(InvalidInputError, match="NIfTI"):
+        run(input_path=str(source), output_dir=str(output), metadata_path=str(metadata))
+    prepared = tmp_path / "input.npy"
+    np.save(prepared, np.zeros((1, 1, 4, 4, 4), np.float32))
+    with pytest.raises(InvalidInputError, match="metadata_path"):
+        run(input_path=str(prepared), output_dir=str(output), metadata_path=str(metadata))
+    assert not output.exists()
