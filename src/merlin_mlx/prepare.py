@@ -77,8 +77,9 @@ def prepare(
     """Write float32 ``(1,1,224,224,160)`` input and a preparation JSON sidecar.
 
     ``metadata_path`` must identify ``Modality: CT`` and ``IntensityUnits: HU``
-    from acquisition or dataset documentation. Unknown NIfTI spatial units need
-    an explicit ``SpatialUnits: mm`` in that metadata; conflicting units fail.
+    from acquisition or dataset documentation. Meter and micron headers are
+    converted to mm. Unknown NIfTI spatial units need an explicit
+    ``SpatialUnits: mm`` in that metadata; conflicting units fail.
     Only finite, scalar 3D NIfTI volumes with an invertible orthogonal affine and
     consistent coded qform/sform are supported. NIfTI slope/intercept are applied
     by its loader, and ``medmlx_core`` reproduces MONAI's RAS orientation,
@@ -137,12 +138,15 @@ def prepare_volume(
         raise ValueError("Coded qform and sform disagree")
     if not (image.qform_code or image.sform_code):
         raise ValueError("NIfTI needs a coded qform or sform to establish orientation")
-    # Only headers with unknown or mm units are accepted.
+    # The reader already gives the affine in mm, converting meter and micron headers
+    # and refusing any other unit code.
     unit_code = int(image.header["xyzt_units"]) & 0x07
-    spatial_units = {0: "unknown", 2: "mm"}.get(unit_code)
+    spatial_units = {0: "unknown", 1: "meter", 2: "mm", 3: "micron"}[unit_code]
     declared_units = metadata.get("SpatialUnits")
-    if spatial_units is None or declared_units not in (None, "mm"):
-        raise ValueError("Only millimeter spatial units are supported")
+    if declared_units not in (None, "mm"):
+        raise ValueError("SpatialUnits metadata must be mm when given")
+    if declared_units == "mm" and spatial_units in ("meter", "micron"):
+        raise ValueError(f"SpatialUnits=mm conflicts with the NIfTI {spatial_units} header")
     if spatial_units == "unknown" and declared_units != "mm":
         raise ValueError("Unknown NIfTI units require authoritative SpatialUnits=mm metadata")
 

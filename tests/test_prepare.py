@@ -45,6 +45,45 @@ def test_ct_preparation_preserves_physical_axes_hu_and_zero_padding(tmp_path: Pa
             prepare(source, metadata_path=metadata, output_path=output)
 
 
+class _UnitHeader(Protocol):
+    def set_xyzt_units(self, xyz: str) -> None: ...
+
+
+class _UnitImage(Protocol):
+    @property
+    def header(self) -> _UnitHeader: ...
+
+
+def test_meter_header_prepares_like_millimeters(tmp_path: Path) -> None:
+    """A meter-unit header describes the same grid as its millimeter equivalent."""
+    nib = importlib.import_module("nibabel")
+    create = cast(Callable[[NDArray[np.float32], NDArray[np.float64]], _UnitImage], nib.Nifti1Image)
+    save = cast(Callable[[object, Path], None], nib.save)
+    values = np.broadcast_to(np.array([-2000, 0, 2000], np.float32)[:, None, None], (3, 5, 7))
+    metadata = tmp_path / "ct.json"
+    metadata.write_text(json.dumps({"Modality": "CT", "IntensityUnits": "HU"}))
+    prepared: list[NDArray[np.float32]] = []
+    for units, scale in (("mm", 1.0), ("meter", 1e-3)):
+        image = create(values, np.diag([1.5 * scale, 1.5 * scale, 3.0 * scale, 1.0]))
+        image.header.set_xyzt_units(units)
+        source, output = tmp_path / f"{units}.nii.gz", tmp_path / f"{units}.npy"
+        save(image, source)
+        prepare(source, metadata_path=metadata, output_path=output)
+        prepared.append(np.load(output, allow_pickle=False))
+    np.testing.assert_array_equal(prepared[1], prepared[0])
+
+    conflicting = tmp_path / "mm-units.json"
+    conflicting.write_text(
+        json.dumps({"Modality": "CT", "IntensityUnits": "HU", "SpatialUnits": "mm"})
+    )
+    with pytest.raises(ValueError, match="conflicts with the NIfTI meter header"):
+        prepare(
+            tmp_path / "meter.nii.gz",
+            metadata_path=conflicting,
+            output_path=tmp_path / "conflict.npy",
+        )
+
+
 @pytest.mark.parametrize("modality, units", [("MR", "HU"), ("CT", "arbitrary"), (None, "HU")])
 def test_preparation_requires_ct_and_hu_evidence(
     tmp_path: Path, modality: str | None, units: str
