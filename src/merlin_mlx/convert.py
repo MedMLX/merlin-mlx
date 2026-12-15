@@ -11,24 +11,38 @@ import importlib
 import json
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import cast
+from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING, cast
 
 import numpy as np
-import torch
 
 from merlin_mlx.bundle import DEFAULT_PROFILE, Profile, expected_shapes
 
+if TYPE_CHECKING:
+    import torch
+
 
 def convert(source: Path, destination: Path, profile: Profile = DEFAULT_PROFILE) -> None:
-    if destination.exists():
+    import torch
+
+    save_file = cast(
+        Callable[[dict[str, np.typing.NDArray[np.float32]], Path], None],
+        importlib.import_module("safetensors.numpy").save_file,
+    )
+
+    if destination.exists() or destination.is_symlink():
         raise FileExistsError(f"Destination already exists: {destination}")
     loaded: object = torch.load(source, map_location="cpu", weights_only=True, mmap=True)
     if not isinstance(loaded, Mapping):
         raise ValueError("Expected a Merlin state dictionary")
     raw = cast(Mapping[object, object], loaded)
-    if not all(isinstance(k, str) and isinstance(v, torch.Tensor) for k, v in raw.items()):
-        raise ValueError("Expected string keys and Torch tensors in the Merlin state dictionary")
-    state = cast(Mapping[str, torch.Tensor], raw)
+    state: dict[str, torch.Tensor] = {}
+    for k, v in raw.items():
+        if not isinstance(k, str) or not isinstance(v, torch.Tensor):
+            raise ValueError(
+                "Expected string keys and Torch tensors in the Merlin state dictionary"
+            )
+        state[k] = v
     prefix = "encode_image.i3_resnet."
     expected = expected_shapes(profile)
     tensors: dict[str, np.typing.NDArray[np.float32]] = {}
@@ -52,14 +66,12 @@ def convert(source: Path, destination: Path, profile: Profile = DEFAULT_PROFILE)
         raise ValueError(
             f"Missing Merlin image tensors: {sorted(expected.keys() - tensors.keys())}"
         )
-    destination.mkdir(parents=True)
-    try:
-        save = cast(
-            Callable[[dict[str, np.typing.NDArray[np.float32]], Path], None],
-            importlib.import_module("safetensors.numpy").save_file,
-        )
-        save(tensors, destination / "model.safetensors")
-        (destination / "config.json").write_text(
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=".merlin-convert-", dir=destination.parent) as tmp:
+        staged = Path(tmp) / "bundle"
+        staged.mkdir()
+        save_file(tensors, staged / "model.safetensors")
+        (staged / "config.json").write_text(
             json.dumps(
                 {
                     "format": "merlin-mlx-image-v1",
@@ -69,14 +81,11 @@ def convert(source: Path, destination: Path, profile: Profile = DEFAULT_PROFILE)
                     "source_name": source.name,
                 },
                 indent=2,
+                allow_nan=False,
             )
             + "\n"
         )
-    except BaseException:
-        for name in ("model.safetensors", "config.json"):
-            (destination / name).unlink(missing_ok=True)
-        destination.rmdir()
-        raise
+        staged.rename(destination)
 
 
 def main() -> None:

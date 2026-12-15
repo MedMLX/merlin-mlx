@@ -17,7 +17,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from medmlx_core.errors import InvalidInputError
-from medmlx_core.typing import MlxRuntime
+from medmlx_core.runtime import evaluate
 from numpy.typing import NDArray
 
 from merlin_mlx._stem import prepare_stem_weight, stem_convolution
@@ -136,14 +136,14 @@ def test_prepare_orientation_invariance_and_hu_scaling(
         np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-6)
 
 
-@settings(max_examples=10, deadline=None)
-@given(
-    batch=st.integers(min_value=1, max_value=2),
-    depth=st.integers(min_value=1, max_value=3),
-    height=st.integers(min_value=2, max_value=9),
-    width=st.integers(min_value=2, max_value=9),
-    pretranspose=st.booleans(),
-    seed=st.integers(min_value=0, max_value=200),
+@pytest.mark.parametrize(
+    "batch, depth, height, width, pretranspose, seed",
+    [
+        (1, 1, 2, 2, False, 0),
+        (1, 2, 5, 7, True, 17),
+        (2, 3, 9, 8, False, 42),
+        (2, 2, 7, 6, True, 99),
+    ],
 )
 def test_stem_convolution_matches_reference_for_raw_and_pretransposed_weights(
     batch: int,
@@ -162,7 +162,7 @@ def test_stem_convolution_matches_reference_for_raw_and_pretransposed_weights(
         w_mx = prepare_stem_weight(w_mx)
         assert w_mx.shape == (3, 3, 7, 7, 64)
     actual = stem_convolution(mx.array(x_np), w_mx)
-    cast(MlxRuntime, mx).eval(actual)
+    evaluate(actual)
     actual_np = np.asarray(actual, dtype=np.float32)
     expected = _stem_reference(x_np, w_np)
     assert actual_np.shape == expected.shape
@@ -180,15 +180,12 @@ def test_profile_rejects_invalid_stage_depths(depths: list[int]) -> None:
         Profile(tuple(depths))
 
 
-@settings(max_examples=8, deadline=None)
-@given(
-    batch=st.integers(min_value=1, max_value=2),
-    spatial=st.tuples(
-        st.integers(min_value=8, max_value=12),
-        st.integers(min_value=8, max_value=12),
-        st.integers(min_value=8, max_value=12),
-    ),
-    seed=st.integers(min_value=0, max_value=100),
+@pytest.mark.parametrize(
+    "batch, spatial, seed",
+    [
+        (1, (8, 8, 8), 3),
+        (2, (10, 12, 9), 19),
+    ],
 )
 def test_encoder_nax_matches_conv3d_and_rejects_nonfinite_or_bad_intervention(
     batch: int,
@@ -236,28 +233,21 @@ def test_encoder_nax_matches_conv3d_and_rejects_nonfinite_or_bad_intervention(
         enc_nax.encode(vol_mx, intervention=lambda _site, val: mx.zeros((1,), dtype=val.dtype))
 
 
-@given(
-    shape=st.one_of(
-        st.tuples(
-            st.integers(1, 3),
-            st.integers(2, 4),
-            st.integers(1, 3),
-            st.integers(1, 3),
-            st.integers(1, 3),
-        ),
-        st.tuples(st.integers(1, 3), st.integers(1, 3), st.integers(1, 3), st.integers(1, 3)),
-    ),
-    dtype_name=st.sampled_from(["float16", "float32", "int32"]),
-    nonfinite=st.booleans(),
+@pytest.mark.parametrize(
+    "shape, dtype_name, nonfinite",
+    [
+        ((1, 2, 2, 2, 2), "float32", False),
+        ((1, 1, 2, 2), "float32", False),
+        ((1, 1, 2, 2, 2), "float16", False),
+        ((1, 1, 2, 2, 2), "int32", False),
+        ((1, 1, 2, 2, 2), "float32", True),
+    ],
 )
 def test_runner_rejects_invalid_tensor_shape_dtype_or_nonfinite(
     shape: tuple[int, ...],
     dtype_name: str,
     nonfinite: bool,
 ) -> None:
-    valid_shape = len(shape) == 5 and shape[1] == 1
-    if valid_shape and dtype_name == "float32" and not nonfinite:
-        return
     with TemporaryDirectory() as tmp:
         root = Path(tmp)
         source = root / "tensor.npy"

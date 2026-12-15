@@ -88,9 +88,9 @@ def prepare(
     metadata_file = Path(metadata_path).expanduser().resolve()
     output = Path(output_path).expanduser().absolute()
     record = output.with_suffix(".json")
-    if not (source.name.endswith(".nii") or source.name.endswith(".nii.gz")):
+    if not source.name.lower().endswith((".nii", ".nii.gz")):
         raise ValueError("input_path must be a scalar 3D NIfTI (.nii or .nii.gz)")
-    if output.suffix != ".npy":
+    if output.suffix.lower() != ".npy":
         raise ValueError("output_path must end in .npy")
     if type(overwrite) is not bool:
         raise ValueError("overwrite must be true or false")
@@ -103,7 +103,9 @@ def prepare(
     publish(
         {
             output: lambda path: np.save(path, values, allow_pickle=False),
-            record: lambda path: path.write_text(json.dumps(result, indent=2) + "\n"),
+            record: lambda path: path.write_text(
+                json.dumps(result, indent=2, allow_nan=False) + "\n"
+            ),
         }
     )
     return result
@@ -124,6 +126,8 @@ def prepare_volume(
     affine = image.affine
     basis = affine[:3, :3]
     spacing = np.linalg.norm(basis, axis=0)
+    if not np.isfinite(spacing).all() or not np.all(spacing > 0):
+        raise ValueError("Sheared or singular NIfTI affines are unsupported")
     directions = basis / spacing
     if not np.allclose(directions.T @ directions, np.eye(3), rtol=0, atol=1e-5):
         raise ValueError("Sheared or singular NIfTI affines are unsupported")

@@ -66,13 +66,13 @@ def _case(
         raise InvalidInputError("output_selection must be 'all' or 'pooled'")
     source = input_file("input_path", input_path).absolute()
     sidecar = None
-    if source.name.endswith((".nii", ".nii.gz")):
+    if source.name.lower().endswith((".nii", ".nii.gz")):
         if metadata_path is None:
             raise InvalidInputError(
                 "CT NIfTI requires metadata_path with Modality=CT and IntensityUnits=HU"
             )
         sidecar = input_file("metadata_path", metadata_path)
-    elif source.suffix == ".npy":
+    elif source.suffix.lower() == ".npy":
         if metadata_path is not None:
             raise InvalidInputError("metadata_path is only valid for NIfTI input")
     else:
@@ -260,7 +260,9 @@ def _encode(case: _Case, checkpoint: Path, encoder: ImageEncoder) -> RunResult:
     publish(
         {
             features: lambda path: np.savez(path, allow_pickle=False, **arrays),
-            record: lambda path: path.write_text(json.dumps(metadata, indent=2) + "\n"),
+            record: lambda path: path.write_text(
+                json.dumps(metadata, indent=2, allow_nan=False) + "\n"
+            ),
         }
     )
     return {

@@ -9,10 +9,13 @@ The remaining encoder convolutions use the standard MLX implementation.
 from __future__ import annotations
 
 from functools import lru_cache
-from typing import cast
+from typing import TYPE_CHECKING
 
-import mlx.core as mx
-from medmlx_core.typing import MetalKernel
+from medmlx_core.runtime import import_mlx
+from medmlx_core.typing import MetalKernel, MlxRuntime
+
+if TYPE_CHECKING:
+    from mlx.core import array
 
 _SOURCE = r"""
 uint co = thread_position_in_threadgroup.x;
@@ -89,49 +92,52 @@ for (int dx = 0; dx < 4; ++dx) {
 }
 """
 
-_KERNEL = cast(
-    MetalKernel,
-    mx.fast.metal_kernel(
+@lru_cache(maxsize=1)
+def _stem_kernel() -> MetalKernel:
+    return import_mlx().fast.metal_kernel(
         name="merlin_stem_fp32_tiled",
         input_names=["x", "w", "bn_alpha", "bn_beta"],
         output_names=["out"],
         source=_SOURCE,
         header="#pragma clang fp contract(off)\n",
         compile_options={"math_mode": "safe"},
-    ),
-)
+    )
 
 
 @lru_cache(maxsize=1)
-def _dummy_bn_params() -> tuple[mx.array, mx.array]:
+def _dummy_bn_params() -> tuple[array, array]:
+    mx = import_mlx()
     return mx.ones((64,), dtype=mx.float32), mx.zeros((64,), dtype=mx.float32)
 
 
-def prepare_stem_weight(weight: mx.array) -> mx.array:
+def prepare_stem_weight(weight: array, *, mx: MlxRuntime | None = None) -> array:
     """Pre-transpose ``(64,3,7,7,3)`` stem weights to contiguous ``(3,3,7,7,64)``."""
+    runtime = import_mlx() if mx is None else mx
     if weight.shape == (3, 3, 7, 7, 64):
-        return mx.contiguous(weight)
+        return runtime.contiguous(weight)
     if weight.shape != (64, 3, 7, 7, 3):
         raise ValueError(f"Expected conv1.weight shape (64,3,7,7,3), got {weight.shape}")
-    return mx.contiguous(mx.transpose(weight, (4, 1, 2, 3, 0)))
+    return runtime.contiguous(runtime.transpose(weight, (4, 1, 2, 3, 0)))
 
 
 def stem_convolution(
-    x: mx.array,
-    weight: mx.array,
+    x: array,
+    weight: array,
     *,
-    bn_alpha: mx.array | None = None,
-    bn_beta: mx.array | None = None,
+    bn_alpha: array | None = None,
+    bn_beta: array | None = None,
     fuse_bn_relu: bool = False,
     d_start: int = 0,
     d_stop: int | None = None,
-) -> mx.array:
+    mx: MlxRuntime | None = None,
+) -> array:
     """Apply the fixed 3x7x7 stem with stride (1,2,2) and padding (1,3,3).
 
     The encoder supplies FP32 BDHWC (1 or 3 channels) input and either validated
     ``(64,3,7,7,3)`` weights or pre-transposed ``(3,3,7,7,64)`` weights. Output is
     ``(B, d_stop - d_start, ceil(H/2), ceil(W/2), 64)``.
     """
+    runtime = import_mlx() if mx is None else mx
     batch, depth, height, width, c_in = x.shape
     if c_in not in (1, 3):
         raise ValueError(f"Expected stem input with 1 or 3 channels, got {c_in}")
@@ -140,7 +146,9 @@ def stem_convolution(
         raise ValueError(f"Invalid depth slab bounds [{d_start}, {stop}) for depth {depth}")
     out_depth = stop - d_start
     out_height, out_width = (height + 1) // 2, (width + 1) // 2
-    prepared = weight if weight.shape == (3, 3, 7, 7, 64) else prepare_stem_weight(weight)
+    prepared = (
+        weight if weight.shape == (3, 3, 7, 7, 64) else prepare_stem_weight(weight, mx=runtime)
+    )
     if fuse_bn_relu:
         if bn_alpha is None or bn_beta is None:
             raise ValueError("fuse_bn_relu requires bn_alpha and bn_beta")
@@ -149,7 +157,7 @@ def stem_convolution(
         alpha_arr, beta_arr = _dummy_bn_params()
     tiles_w = (out_width + 3) // 4
     tiles_h = (out_height + 3) // 4
-    return _KERNEL(
+    return _stem_kernel()(
         inputs=[x, prepared, alpha_arr, beta_arr],
         template=[
             ("B", batch),
@@ -166,6 +174,6 @@ def stem_convolution(
         grid=(64 * tiles_w, 4 * tiles_h, batch * out_depth),
         threadgroup=(64, 4, 1),
         output_shapes=[(batch, out_depth, out_height, out_width, 64)],
-        output_dtypes=[mx.float32],
-        stream=mx.gpu,
+        output_dtypes=[runtime.float32],
+        stream=runtime.gpu,
     )[0]

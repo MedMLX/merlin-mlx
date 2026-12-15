@@ -2,9 +2,10 @@
 
 import importlib
 import json
+import warnings
 from collections.abc import Callable
 from pathlib import Path
-from typing import cast
+from typing import Protocol, cast
 
 import numpy as np
 import pytest
@@ -56,11 +57,21 @@ def test_preparation_requires_ct_and_hu_evidence(
         )
 
 
-@pytest.mark.parametrize("case", ["4D", "complex", "nonfinite", "unknown units", "shear"])
+class _MutableNiftiImage(Protocol):
+    def set_sform(self, affine: NDArray[np.float64], code: int) -> None: ...
+    def set_qform(self, affine: None, code: int) -> None: ...
+
+
+@pytest.mark.parametrize(
+    "case", ["4D", "complex", "nonfinite", "unknown units", "shear", "singular"]
+)
 def test_preparation_refuses_unsupported_image_contracts(tmp_path: Path, case: str) -> None:
     """Refuse unusable data/geometry before publishing a prepared tensor."""
     nib = importlib.import_module("nibabel")
-    create = cast(Callable[[NDArray[np.generic], NDArray[np.float64]], object], nib.Nifti1Image)
+    create = cast(
+        Callable[[NDArray[np.generic], NDArray[np.float64]], _MutableNiftiImage],
+        nib.Nifti1Image,
+    )
     save = cast(Callable[[object, Path], None], nib.save)
     source, output = tmp_path / "source.nii.gz", tmp_path / "out.npy"
     values: NDArray[np.generic] = np.zeros((3, 4, 5, 2) if case == "4D" else (3, 4, 5), np.float32)
@@ -71,12 +82,19 @@ def test_preparation_refuses_unsupported_image_contracts(tmp_path: Path, case: s
         values.flat[0] = np.nan
     if case == "shear":
         affine[0, 1] = 0.25
-    save(create(values, affine), source)
+    image = create(values, affine)
+    if case == "singular":
+        singular = np.diag([1.5, 1.5, 0.0, 1.0])
+        image.set_sform(singular, 1)
+        image.set_qform(None, 0)
+    save(image, source)
     metadata = tmp_path / "source.json"
     fields = {"Modality": "CT", "IntensityUnits": "HU"}
     if case != "unknown units":
         fields["SpatialUnits"] = "mm"
     metadata.write_text(json.dumps(fields))
-    with pytest.raises(ValueError):
-        prepare(source, metadata_path=metadata, output_path=output)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        with pytest.raises(ValueError):
+            prepare(source, metadata_path=metadata, output_path=output)
     assert not output.exists()

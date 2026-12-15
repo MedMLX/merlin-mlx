@@ -36,14 +36,13 @@ keywords = [
   "ct",
 ]
 dependencies = [
-  "medmlx-core[nifti]>=0.3.6,<0.4",
-  "nibabel==5.4.2",
+  "medmlx-core[nifti]>=0.3.7,<0.4",
+  "nibabel>=5.4.2,<6",
   "mlx==0.32.5; platform_system == 'Darwin' and platform_machine == 'arm64'",
-  "numpy==2.3.5",
+  "numpy>=2.0,<3",
 ]
 
 [project.optional-dependencies]
-prepare = []
 convert = ["torch==2.9.1", "safetensors==0.8.0"]
 
 [project.urls]
