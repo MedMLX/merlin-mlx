@@ -1,4 +1,4 @@
-# Merlin image-backbone technical record
+# Merlin technical record
 
 ## Reference and contracts
 
@@ -10,18 +10,34 @@ govern this image-only path. The source is MIT; its notice is retained in
 `UPSTREAM_LICENSE`. The released checkpoint is
 `i3_resnet_clinical_longformer_best_clip_04-02-2024_23-21-36_epoch_99.pt`,
 from `stanfordmimi/Merlin` revision
-`66dd07585de79e4d8d70d67806da88f3ccaa5a0c`. The publisher model card identifies MIT.
+`66dd07585de79e4d8d70d67806da88f3ccaa5a0c`. The five-year model uses
+`resnet_clinical_longformer_five_year_disease_prediction.pt` from the same
+revision. The publisher model card identifies MIT.
 No weights or images are distributed with this package.
 
 The oracle loads the unchanged `inflate.py` and `i3res.py`, creates torchvision's
 ResNet152 with stage depths `(3,8,36,3)`, and strictly loads every
 `encode_image.i3_resnet.*` tensor from the released state dictionary. This avoids
 the factory's unrelated text-tower and ImageNet downloads. It executes
-`ImageEmbedding=True` in evaluation/inference mode. Native conversion retains 775
-FP32 convolution and frozen BatchNorm tensors, transposing convolution weights
-from OIDHW to ODHWI; classifier and contrastive heads are omitted. Safe loading uses
+`PhenotypeCls=True` in evaluation mode and captures the `ImageEmbedding=True`
+features from the same global average pool. Native conversion writes 775 FP32
+convolution and frozen BatchNorm tensors to `model.safetensors`, transposing
+convolution weights from OIDHW to ODHWI. It writes the classifier to
+`classifier.safetensors` as a dense `(classes,2048)` layer and omits the
+contrastive head. Safe loading uses
 `weights_only=True`, CPU placement and memory mapping. The configuration records
-format, depths, dtype, input layout and source filename, without artifact hashes.
+format, depths, classifier outputs, dtype, input layout and source filename,
+without artifact hashes.
+
+The five-year checkpoint is a bare image-tower state dictionary. Upstream loads
+it strictly into `encode_image.i3_resnet` with `FiveYearPred=True`, and the
+converter accepts it in that form. Its 775 backbone tensors all differ from the
+image-text checkpoint, so it is a separate bundle. Its contrastive head is
+identical and omitted. The six outputs follow the disease order in upstream
+[`documentation/demo.py`](https://github.com/StanfordMIMI/Merlin/blob/e1552df771367aa2589ec7dcfd3151dc91f8ce74/documentation/demo.py):
+cardiovascular disease, ischemic heart disease, hypertension, diabetes mellitus,
+chronic kidney disease and osteoporosis. Each runner refuses a bundle whose
+classifier belongs to the other model.
 
 CT preparation loads NIfTI intensities including slope/intercept, establishes
 orientation from the coded affine, reorients to RAS, resamples with MONAI
@@ -30,9 +46,14 @@ orientation from the coded affine, reorients to RAS, resamples with MONAI
 resampler retains its upstream defaults: border extrapolation, `align_corners=False`,
 float64 resampling computation and float32 output. Padding occurs after scaling.
 The tensor is `(B,1,H,W,D)`; the encoder permutes it to `(B,D,H,W,1)` and repeats
-channels three times. No L2 normalization, projection, text or prediction head is
-applied. Pooled features are the final spatial mean with shape `(1,B,2048)`.
-The four post-ReLU grids are `(B,D,H,W,C)`.
+channels three times. No L2 normalization, projection or text head is applied.
+Pooled features are the final spatial mean with shape `(1,B,2048)`.
+The four post-ReLU grids are `(B,D,H,W,C)`. Phenotype probabilities are the
+sigmoid of the classifier applied to the pooled features, shape `(B,1692)`, in the
+row order of upstream
+[`documentation/phenotypes.csv`](https://github.com/StanfordMIMI/Merlin/blob/e1552df771367aa2589ec7dcfd3151dc91f8ce74/documentation/phenotypes.csv).
+The package ships that table unchanged. Five-year probabilities are the same
+sigmoid over the six-output classifier, shape `(B,6)`.
 
 A sidecar must establish CT and HU from acquisition/dataset metadata. Unknown
 NIfTI spatial units need an explicit millimeter declaration. Conflicting units,
@@ -103,7 +124,7 @@ existing encoder test's tolerances. Shapes and layouts must agree, dtype must be
 float32, and every feature must be finite.
 
 - Preprocessing: `rtol=0`, `atol=2e-6`, normalized L2 error at most `1e-6`.
-- Pooled output: elementwise `rtol=2e-4`, `atol=2e-5`.
+- Pooled output and classifier probabilities: elementwise `rtol=2e-4`, `atol=2e-5`.
 - Each spatial grid: elementwise `rtol=2e-4`,
   `atol=max(2e-5, 16*float32_epsilon*max(abs(reference)))`, and independently
   normalized L2 error below `1e-5`. The scale term bounds near-zero activation
@@ -123,6 +144,13 @@ Use a development checkout for the oracle harness; tools and tests are excluded
 from distributions. Obtain the pinned upstream source and the licensed subset,
 then extract only `s0310/ct.nii.gz`, `s1366/ct.nii.gz`, `s0250/ct.nii.gz` and the
 publisher's `meta.csv` into `work/data`. Use the released checkpoint above.
+For the text tests, download `tokenizer.json` from `allenai/longformer-base-4096`
+into `work/longformer-base-4096` and the tokenizer files of
+`yikuan8/Clinical-Longformer` into `work/Clinical-Longformer`, at the revisions
+above.
+For the report tests, download `resnet_gpt2_best_stanford_report_generation_average_mtl.pt`
+into `models/` and RadLLaMA-7b's `tokenizer.model`, `config.json` and
+`generation_config.json` into `work/RadLLaMA-7b`, at the revisions above.
 
 ```sh
 uv venv --python 3.11 work/oracle
@@ -166,8 +194,22 @@ uv pip install --python .venv/bin/python --group dev
   --output work/comparison.json
 .venv/bin/python -m ruff check src tests tools
 .venv/bin/python -m pyright --pythonpath .venv/bin/python
+.venv/bin/python -m merlin_mlx.convert models/released.pt \
+  --tokenizer work/longformer-base-4096/tokenizer.json --output models/merlin-text-fp32
+.venv/bin/python -c "from transformers import LlamaTokenizerFast as T; T(
+  vocab_file='work/RadLLaMA-7b/tokenizer.model', legacy=False, add_bos_token=True,
+  add_eos_token=False, pad_token='<unk>', add_prefix_space=True, from_slow=True,
+  ).backend_tokenizer.save('work/radllama-tokenizer.json')"
+.venv/bin/python -m merlin_mlx.convert \
+  models/resnet_gpt2_best_stanford_report_generation_average_mtl.pt \
+  --tokenizer work/radllama-tokenizer.json --dtype float32 --output models/merlin-report-fp32
 MERLIN_REFERENCE=work/Merlin MERLIN_CHECKPOINT=models/released.pt \
+MERLIN_FIVE_YEAR_CHECKPOINT=models/resnet_clinical_longformer_five_year_disease_prediction.pt \
 MERLIN_BUNDLE=models/merlin-image-fp32 MERLIN_REAL_REFERENCE=work/cuda-reference \
+MERLIN_TEXT_TOKENIZER=work/Clinical-Longformer MERLIN_TEXT_BUNDLE=models/merlin-text-fp32 \
+MERLIN_REPORT_TOKENIZER=work/RadLLaMA-7b MERLIN_REPORT_BUNDLE=models/merlin-report-fp32 \
+MERLIN_REPORT_CHECKPOINT=models/resnet_gpt2_best_stanford_report_generation_average_mtl.pt \
+MERLIN_REPORT_CT=work/data/s0310/ct.nii.gz \
   .venv/bin/python -m pytest -q tests
 uv build
 ```
@@ -335,6 +377,155 @@ The cohort's pooled-only values matched its full output exactly. A fresh
 Python 3.13 installation with MedMLX 0.13.1 ran direct NIfTI through the CLI
 and stdio MCP server. A supervised cohort returned two valid vectors and an
 input error for an intervening case with incorrect modality.
+
+## Phenotype comparison
+
+The reference ran the pinned upstream `PhenotypeCls=True` forward with Torch 2.9.1
+on the M5 Max CPU in FP32, using eight threads and the released checkpoint. Both
+implementations received the same tensor prepared by `merlin_mlx.prepare`. The
+scans were [AMOS22](https://zenodo.org/records/7262581) validation CT `amos_0008`
+and [HCC-TACE-Seg](https://doi.org/10.7937/TCIA.5FNA-0924) `HCC_063`. The
+classifier column applies the upstream classifier module to the MLX pooled
+features, isolating the new layer from backbone differences.
+
+| Scan | Pooled max absolute error | Phenotype max absolute error | Classifier alone | Shared top-10 phenotypes |
+| :--- | ---: | ---: | ---: | ---: |
+| `HCC_063` | 1.31 × 10⁻⁶ | 1.04 × 10⁻⁶ | 5.96 × 10⁻⁸ | 10 |
+| `amos_0008` | 1.55 × 10⁻⁶ | 3.73 × 10⁻⁷ | 2.98 × 10⁻⁸ | 10 |
+
+The two released-checkpoint synthetic volumes in `tests/test_encoder.py` also met
+the phenotype criterion against the same upstream forward. Adding the classifier
+raised peak MLX memory from 1.466 to 1.480 GB for one `HCC_063` run and from 1.892
+to 1.906 GB for the shared encoder across both scans.
+
+## Five-year prediction comparison
+
+The reference ran the pinned upstream `FiveYearPred=True` forward with the
+five-year checkpoint, under the same Torch, thread and input conditions as the
+phenotype comparison. The probability column compares the values written to
+`predictions.json` by `merlin_mlx.five_year.run`.
+
+| Scan | Pooled max absolute error | Probability max absolute error |
+| :--- | ---: | ---: |
+| `HCC_063` | 1.43 × 10⁻⁶ | 5.97 × 10⁻⁸ |
+| `amos_0008` | 1.31 × 10⁻⁶ | 2.06 × 10⁻⁷ |
+
+The two released-checkpoint synthetic volumes and a seeded batch of two in
+`tests/test_encoder.py` met the same criteria. Peak MLX memory was 1.467 GB for
+one `HCC_063` run and 1.892 GB for the shared encoder across both scans.
+
+## Report text encoder
+
+Upstream
+[`TextEncoder`](https://github.com/StanfordMIMI/Merlin/blob/e1552df771367aa2589ec7dcfd3151dc91f8ce74/merlin/models/build.py)
+lowercases each report, joins nltk's `wordpunct_tokenize` runs with spaces,
+tokenizes with yikuan8/Clinical-Longformer (truncation at 1,024 tokens, padding to
+the longest text), runs the Longformer and projects the start token's final state
+from 768 to 512 values. `MerlinArchitecture` divides it by its L2 norm. The image
+side applies `contrastive_head`, a 1x1x1 convolution from 2,048 to 512 channels, to
+the pooled features and normalizes the result the same way.
+
+The port encodes each text alone, so no padding enters. Merlin passes no global
+attention mask, so every Longformer layer uses local attention only: a token sees
+keys at most 256 positions away (`attention_window` 512). A band mask on MLX's
+scaled-dot-product attention reproduces it; upstream's padding to a multiple of the
+window adds only masked keys. The global-attention projections and pooler are
+unused and omitted. Queries are divided by 8 before the product, as in Longformer.
+GELU is the exact erf form. The `logit_scale` parameter is not used: the runner
+reports cosine similarity.
+
+Conversion with `--tokenizer` writes `text.safetensors` (197 tensors),
+`projection.safetensors` (text `linear_layer` and image `contrastive_head` as dense
+layers) and the given `tokenizer.json`. The shipped tokenizer is that of
+`allenai/longformer-base-4096` at revision
+`301e6a42cb0d9976a6d6a26a079fef81c18aa895`. Its vocabulary of 50,265 entries and
+49,992 merges equal those of `yikuan8/Clinical-Longformer` at revision
+`5e2ebe8f6e98d4751eaf71a8514e0edbe73989a2`.
+
+`tests/test_text.py` runs upstream `TextEncoder.forward` unchanged with a local
+Longformer and the Clinical-Longformer tokenizer. A seeded two-layer model with an
+8-token window exercises the band on every text through conversion and the runner.
+The released weights were compared on the upstream demo report, a written HCC
+report, two prompts and two long reports of 872 and 1,024 (truncated) tokens. Token
+IDs matched exactly and the largest embedding difference was 1.99 × 10⁻⁷. Both
+tests use the pooled-output criterion above.
+
+For real CT, `merlin` wrote pooled features for `HCC_063` and `amos_0008`, and
+`merlin-text` scored the two reports and six prompts against them. The HCC report
+was written for this comparison and the demo report is upstream's example. The
+reference ran the pinned I3ResNet image-text forward and `TextEncoder` with the
+released checkpoint on the M5 Max CPU in FP32.
+
+| Scan | Image embedding max absolute error | Similarity max absolute error | HCC report | Demo report |
+| :--- | ---: | ---: | ---: | ---: |
+| `HCC_063` | 1.97 × 10⁻⁷ | 6.11 × 10⁻⁷ | 0.547 | −0.223 |
+| `amos_0008` | 1.26 × 10⁻⁷ | 5.26 × 10⁻⁷ | −0.000 | 0.186 |
+
+Peak MLX memory for the eight texts and one scan was 0.72 GB.
+
+## Report generation
+
+Upstream
+[`Clip3DForTextGeneration`](https://github.com/StanfordMIMI/Merlin/blob/e1552df771367aa2589ec7dcfd3151dc91f8ce74/merlin/models/radiology_report_generation.py)
+runs the I3ResNet from `conv1` through `layer4`, flattens the final grid's depth,
+height and width into image tokens (490 for a 224×224×160 scan) and maps each from
+2,048 to 4,096 values with a linear adapter. RadLLaMA-7b, a LLaMA-2 7B decoder with
+LoRA (rank 512, alpha 16) on its query and value projections, reads the image
+tokens followed by "Generate a radiology report for <organ system>###\n" without
+its start token. The
+[demo](https://github.com/StanfordMIMI/Merlin/blob/e1552df771367aa2589ec7dcfd3151dc91f8ce74/documentation/report_generation_demo.py)
+decodes greedily with repetition penalty 1.2 and at most 128 new tokens, and keeps
+the text before the first "###". Its stopping criterion names token 48134, which
+lies outside RadLLaMA's 32,000-token vocabulary and never fires. The checkpoint's
+image backbone differs from the released image-text checkpoint's.
+
+The port decodes each scan alone, as upstream with batch size one. The image
+tokens' keys and values are computed once per scan and shared by all 13 organ
+systems: attention is causal and the image tokens come first. A section stops at
+the end token, at the first "###" or after 128 tokens; upstream discards
+everything after the first "###", so stopping there changes no text. Upstream's
+CheXagentTokenizer ignores `skip_special_tokens` and would keep a trailing `</s>`;
+the port omits special tokens. On the scans below every section reached "###"
+before the end token.
+
+Conversion with `--tokenizer` writes `image.safetensors` (the FP32 backbone and
+adapter), four decoder shards with LoRA merged into the query and value weights in
+FP32 as peft's `merge` does (`W + (B @ A) * alpha / r`), and the given
+`tokenizer.json`. The shipped decoder is FP16 except its final norm and output
+projection, which stay FP32; `--dtype float32` keeps the whole decoder FP32. The
+`tokenizer.json` is RadLLaMA's `tokenizer.model` converted by transformers'
+`LlamaTokenizerFast` with `legacy=False`. All 13 prompts tokenize to the same IDs
+as the slow tokenizer, and decoding agrees.
+
+`tests/test_report.py` runs upstream `generate` unchanged with a narrow four-layer
+decoder at upstream's LoRA rank, a one-block-per-stage backbone and nonzero LoRA
+updates, through conversion, the runner and a cohort. For real CT, the pinned
+upstream model with the released checkpoint generated all 13 sections in FP32 on
+NVIDIA GB10 (Torch 2.9.1+cu130, TF32 disabled) for 21 abdominal CTs: contrast CTs
+`HCC_002`, `HCC_008`, `HCC_016`, `HCC_023`, `HCC_032`, `HCC_039`, `HCC_045`,
+`HCC_052`, `HCC_058`, `HCC_063`, `HCC_064`, `HCC_073`, `HCC_079`, `HCC_085` and
+`HCC_092` from HCC-TACE-Seg, the venous phase of CPTAC-CCRCC `C3L-01458`,
+`C3N-00380`, `C3N-00435`, `C3N-01524` and `C3N-01536`, and AMOS `amos_0008`. Both
+models read the same tensors from `merlin_mlx.prepare`. The comparison fed the
+reference tokens back to measure the scores at every step that determines a
+section's text. The FP32 decoder matched upstream on every section, so the
+half-precision decoders were scored against it.
+
+| Decoder | Identical sections | Max score difference | Peak MLX memory |
+| :--- | ---: | ---: | ---: |
+| FP32 | 273 of 273, token for token | 2.9 × 10⁻⁴ | 29.7 GB |
+| FP16, FP32 output projection (shipped) | 272 of 273 | 0.49 | 16.0 GB |
+| FP16 throughout | 271 of 273 | 0.49 | 15.8 GB |
+| BF16, FP32 output projection | 259 of 273 | 3.5 | 16.0 GB |
+| BF16 throughout | 247 of 273 | 3.5 | 15.8 GB |
+
+Greedy decoding keeps the highest score, so precision decides near-ties. FP16 and
+BF16 both store two bytes per weight; FP16 keeps 11 significant bits and BF16 keeps
+8. FP32 scores from the final norm and output projection add 0.26 GB. The largest
+value entering any decoder layer was about 2,130 on every scan, against FP16's
+limit of 65,504. The FP16 decoder wrote "gastrointestinal tract: no evidence of
+bowel obstruction." for the `HCC_016` bowel section, where upstream wrote "bowel:
+normal." and its two highest-scoring first tokens differed by 0.16.
 
 ## Reproduce the showcase
 

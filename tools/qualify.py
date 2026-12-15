@@ -1,4 +1,4 @@
-"""Capture the pinned upstream graph on CPU/CUDA or compare native Metal features.
+"""Capture the pinned upstream graph on CPU/CUDA or compare native Metal outputs.
 
 From a development checkout (not the installed wheel)::
 
@@ -41,7 +41,7 @@ def _reference(args: argparse.Namespace) -> None:
     import torch
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
-    from upstream_reference import build_reference
+    from upstream_reference import build_reference, run_reference
 
     os.environ["MERLIN_REFERENCE"] = str(args.upstream)
     if args.device == "cuda" and not torch.cuda.is_available():
@@ -97,7 +97,9 @@ def _reference(args: argparse.Namespace) -> None:
             tensor = torch.tensor(values, device=device)
             if args.precision == "float64":
                 tensor = tensor.double()
-            arrays["pooled"] = cast(torch.Tensor, reference(tensor)).cpu().numpy()
+            pooled, phenotypes = run_reference(reference, tensor)
+            arrays["pooled"] = pooled.cpu().numpy()
+            arrays["phenotypes"] = phenotypes.cpu().numpy()
         cast(_ArchiveWriter, np.savez_compressed)(args.output / f"{name}.npz", **arrays)
         arrays.clear()
         print(f"captured {name}", flush=True)
@@ -124,13 +126,15 @@ def _compare(args: argparse.Namespace) -> None:
                 for i, v in enumerate(native.spatial)
             }
         )
+        actual["phenotypes"] = cast(NDArray[np.generic], np.asarray(native.probabilities))
         rows: dict[str, object] = {}
         with np.load(args.reference / f"{name}.npz", allow_pickle=False) as reference:
             for key, value in actual.items():
                 expected = reference[key]
                 difference = value.astype(np.float64) - expected
+                grid = key.startswith("stage.")
                 scale = float(np.max(np.abs(expected)))
-                atol = 2e-5 if key == "pooled" else max(2e-5, 16 * np.finfo(np.float32).eps * scale)
+                atol = max(2e-5, 16 * np.finfo(np.float32).eps * scale) if grid else 2e-5
                 relative_l2 = float(
                     np.linalg.norm(difference.ravel())
                     / max(float(np.linalg.norm(expected.ravel())), 1e-30)
@@ -140,7 +144,7 @@ def _compare(args: argparse.Namespace) -> None:
                     and np.isfinite(value).all()
                     and value.shape == expected.shape
                     and np.allclose(value, expected, rtol=2e-4, atol=atol)
-                    and (key == "pooled" or relative_l2 < 1e-5)
+                    and (not grid or relative_l2 < 1e-5)
                 )
                 failed |= not passed
                 rows[key] = {

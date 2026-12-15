@@ -1,5 +1,6 @@
 """Runner refusals; hermetic, no weights or reference checkout."""
 
+import json
 from pathlib import Path
 from typing import cast
 
@@ -8,7 +9,24 @@ import pytest
 from medmlx_core.errors import InvalidInputError
 from medmlx_core.outputs import validate_outputs
 
+from merlin_mlx import five_year, report, text
+from merlin_mlx.bundle import FIVE_YEAR_COUNT, PHENOTYPE_COUNT
 from merlin_mlx.medmlx import Selection, run
+
+
+def fake_bundle(folder: Path, classes: int = PHENOTYPE_COUNT) -> None:
+    """A valid configuration beside unread weight files, for runners with a fake encoder."""
+    folder.mkdir()
+    config = {
+        "format": "merlin-mlx-image-v1",
+        "depths": [3, 8, 36, 3],
+        "classes": classes,
+        "dtype": "float32",
+        "input_layout": "B1HWD",
+    }
+    (folder / "config.json").write_text(json.dumps(config))
+    (folder / "model.safetensors").write_bytes(b"unused")
+    (folder / "classifier.safetensors").write_bytes(b"unused")
 
 
 @pytest.mark.parametrize("case", ["missing input", "boolean", "existing output", "tensor shape"])
@@ -39,39 +57,57 @@ def test_run_writes_validated_outputs_and_metadata(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import json
-
     import mlx.core as mx
+    from medmlx_core.errors import AssetNotReadyError
 
     import merlin_mlx
     from merlin_mlx.encoder import Encoding
 
     source = tmp_path / "input.npy"
     np.save(source, np.zeros((1, 1, 2, 2, 2), np.float32), allow_pickle=False)
-    weights = tmp_path / "weights"
-    weights.mkdir()
-    (weights / "config.json").write_text("{}")
-    (weights / "model.safetensors").write_bytes(b"unused")
-    output = tmp_path / "out"
+    phenotypes, risk = tmp_path / "phenotypes", tmp_path / "five-year"
+    fake_bundle(phenotypes)
+    fake_bundle(risk, FIVE_YEAR_COUNT)
 
     class Encoder:
-        def encode(self, values: mx.array) -> Encoding:
-            return Encoding(pooled=values, spatial=(values,))
+        def __init__(self, classes: int) -> None:
+            self.classes = classes
 
-    def load_encoder(_path: str | Path, *, prepare_for_reuse: bool) -> Encoder:
+        def encode(self, values: mx.array) -> Encoding:
+            return Encoding(
+                pooled=values, spatial=(values,), probabilities=mx.zeros((1, self.classes))
+            )
+
+    def load_encoder(path: str | Path, *, prepare_for_reuse: bool) -> Encoder:
         assert not prepare_for_reuse
-        return Encoder()
+        return Encoder(FIVE_YEAR_COUNT if Path(path) == risk else PHENOTYPE_COUNT)
 
     monkeypatch.setattr(merlin_mlx, "load_encoder", load_encoder)
-    result = run(input_path=str(source), weights_path=str(weights), output_dir=str(output))
+    output = tmp_path / "out"
+    result = run(input_path=str(source), weights_path=str(phenotypes), output_dir=str(output))
     _, artifacts = validate_outputs(result)
     assert {role: item["kind"] for role, item in artifacts.items()} == {
         "features": "feature_tensor",
+        "phenotypes": "class_label",
         "metadata": "report",
     }
     assert (output / "features.npz").is_file()
-    assert (output / "features.json").is_file()
+    assert (output / "phenotypes.csv").is_file()
     assert json.loads((output / "features.json").read_text()) == result["details"]
+    output = tmp_path / "risk"
+    result = five_year.run(input_path=str(source), weights_path=str(risk), output_dir=str(output))
+    _, artifacts = validate_outputs(result)
+    assert {role: item["kind"] for role, item in artifacts.items()} == {
+        "predictions": "class_label"
+    }
+    assert json.loads((output / "predictions.json").read_text()) == result["details"]
+    # Each runner refuses the other model's bundle before reading its weights.
+    with pytest.raises(AssetNotReadyError, match="6 outputs"):
+        run(input_path=str(source), weights_path=str(risk), output_dir=str(tmp_path / "a"))
+    with pytest.raises(AssetNotReadyError, match="1692 outputs"):
+        five_year.run(
+            input_path=str(source), weights_path=str(phenotypes), output_dir=str(tmp_path / "b")
+        )
 
 
 @pytest.mark.parametrize("suffix", [".nii", ".nii.gz"])
@@ -82,7 +118,6 @@ def test_cohort_matches_prepared_input_and_reuses_encoder(
 ) -> None:
     """Exercise real preparation and serialization across mixed cases with one encoder."""
     import importlib
-    import json
     from collections.abc import Callable
 
     import mlx.core as mx
@@ -102,15 +137,15 @@ def test_cohort_matches_prepared_input_and_reuses_encoder(
     fields = {"Modality": "CT", "IntensityUnits": "HU", "SpatialUnits": "mm"}
     metadata.write_text(json.dumps({**fields, "free_text": "sensitive"}))
     bundle = tmp_path / "bundle"
-    bundle.mkdir()
-    (bundle / "config.json").write_text("{}")
-    (bundle / "model.safetensors").write_bytes(b"unused")
+    fake_bundle(bundle)
     loads: list[bool] = []
 
     class Encoder:
         def encode(self, values: mx.array) -> Encoding:
             center = values[:, :, 112, 112, 80]
-            return Encoding(pooled=center[None], spatial=(center,) * 4)
+            return Encoding(
+                pooled=center[None], spatial=(center,) * 4, probabilities=mx.zeros((1, 1692))
+            )
 
     def load_encoder(path: Path, *, prepare_for_reuse: bool) -> Encoder:
         assert path == bundle.resolve()
@@ -196,4 +231,44 @@ def test_rejects_invalid_direct_arguments_before_weight_download(tmp_path: Path)
     np.save(prepared, np.zeros((1, 1, 4, 4, 4), np.float32))
     with pytest.raises(InvalidInputError, match="metadata_path"):
         run(input_path=str(prepared), output_dir=str(output), metadata_path=str(metadata))
+    assert not output.exists()
+
+
+@pytest.mark.parametrize(
+    "case", ["empty list", "non-string", "no words", "features suffix", "features shape"]
+)
+def test_text_refuses_before_loading(tmp_path: Path, case: str) -> None:
+    """Refuse bad text or features before resolving weights or writing outputs."""
+    value: object = {"empty list": [], "non-string": ["liver", 3], "no words": " \n"}.get(
+        case, "liver"
+    )
+    features = None
+    if case == "features suffix":
+        features = tmp_path / "features.npy"
+        np.save(features, np.zeros((1, 1, 2048), np.float32))
+    elif case == "features shape":
+        features = tmp_path / "features.npz"
+        np.savez(features, pooled=np.zeros((1, 1, 512), np.float32))
+    output = tmp_path / "out"
+    with pytest.raises(InvalidInputError):
+        text.run(
+            text=cast(str, value),
+            features_path=None if features is None else str(features),
+            weights_path=str(tmp_path / "absent"),
+            output_dir=str(output),
+        )
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("organ_systems", [[], ["brain"], ["liver", "liver"], "liver"])
+def test_report_refuses_organ_systems_before_loading(tmp_path: Path, organ_systems: object) -> None:
+    """Refuse an unknown, empty or repeated selection before reading the CT or the weights."""
+    output = tmp_path / "out"
+    with pytest.raises(InvalidInputError, match="organ_systems"):
+        report.run(
+            input_path=str(tmp_path / "absent.nii.gz"),
+            organ_systems=cast(list[str], organ_systems),
+            weights_path=str(tmp_path / "absent"),
+            output_dir=str(output),
+        )
     assert not output.exists()

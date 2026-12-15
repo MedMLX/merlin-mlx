@@ -1,3 +1,4 @@
+import csv
 import json
 import os
 from pathlib import Path
@@ -9,26 +10,28 @@ import pytest
 import torch
 from medmlx_core.outputs import artifact
 from numpy.typing import NDArray
-from upstream_reference import build_reference
+from upstream_reference import build_reference, randomize_batch_norm, run_reference
 
+from merlin_mlx import five_year
+from merlin_mlx.bundle import FIVE_YEAR_COUNT, FIVE_YEAR_DISEASES, PHENOTYPE_COUNT, phenotype_labels
 from merlin_mlx.convert import convert
 from merlin_mlx.encoder import Encoding, Profile, load_encoder
 from merlin_mlx.medmlx import run
 
 
 def assert_features(actual: Encoding, expected: tuple[NDArray[np.float32], ...]) -> None:
-    """Enforce the pooled and four-grid FP32 comparison contract at the encoder boundary."""
-    assert len(actual.spatial) == 4 and len(expected) == 5
-    for i, (value, wanted) in enumerate(
-        zip((actual.pooled, *actual.spatial), expected, strict=True)
-    ):
+    """Enforce the FP32 comparison contract for pooled, four grids and probabilities."""
+    assert len(actual.spatial) == 4 and len(expected) == 6
+    outputs = (actual.pooled, *actual.spatial, actual.probabilities)
+    for i, (value, wanted) in enumerate(zip(outputs, expected, strict=True)):
         assert value.dtype == mx.float32 and wanted.dtype == np.float32
         values = np.asarray(value, dtype=np.float32)
         assert values.shape == wanted.shape and np.isfinite(values).all()
+        grid = 0 < i < 5
         scale = float(np.max(np.abs(wanted)))
-        absolute = 2e-5 if i == 0 else max(2e-5, 16 * float(np.finfo(np.float32).eps) * scale)
+        absolute = max(2e-5, 16 * float(np.finfo(np.float32).eps) * scale) if grid else 2e-5
         np.testing.assert_allclose(values, wanted, rtol=2e-4, atol=absolute)
-        if i:
+        if grid:
             relative_l2 = np.linalg.norm((values.astype(np.float64) - wanted).ravel()) / max(
                 float(np.linalg.norm(wanted.ravel())), np.finfo(np.float32).tiny
             )
@@ -45,7 +48,8 @@ def compare(reference: torch.nn.Module, bundle: Path, image: torch.Tensor) -> No
         reference.get_submodule(f"layer{i}").register_forward_hook(capture) for i in range(1, 5)
     ]
     with torch.inference_mode():
-        wanted = cast(torch.Tensor, reference(image)).numpy()
+        pooled, classified = run_reference(reference, image)
+    wanted, probabilities = pooled.numpy(), classified.numpy()
     for handle in handles:
         handle.remove()
     native = load_encoder(bundle)
@@ -53,7 +57,9 @@ def compare(reference: torch.nn.Module, bundle: Path, image: torch.Tensor) -> No
     if selected := os.environ.get("MERLIN_PARITY_RECEIPT"):
         measurements: list[dict[str, object]] = []
         for actual, expected in zip(
-            (baseline.pooled, *baseline.spatial), (wanted, *spatial), strict=True
+            (baseline.pooled, *baseline.spatial, baseline.probabilities),
+            (wanted, *spatial, probabilities),
+            strict=True,
         ):
             values = np.asarray(actual, dtype=np.float32)
             difference = values - expected
@@ -82,7 +88,7 @@ def compare(reference: torch.nn.Module, bundle: Path, image: torch.Tensor) -> No
             + "\n"
         )
     assert baseline.pooled.shape == (1, image.shape[0], 2048)
-    assert_features(baseline, (wanted, *spatial))
+    assert_features(baseline, (wanted, *spatial, probabilities))
     edited = native.encode(
         mx.array(image.numpy()),
         intervention=lambda site, value: mx.zeros_like(value) if site == "layer4" else value,
@@ -94,19 +100,17 @@ def compare(reference: torch.nn.Module, bundle: Path, image: torch.Tensor) -> No
     )
 
 
+def seeded_reference(classes: int) -> torch.nn.Module:
+    """Small pinned reference with nontrivial batch-norm statistics."""
+    reference = build_reference((1, 1, 1, 1), classes)
+    randomize_batch_norm(reference)
+    return reference
+
+
 def test_seeded_checkpoint_conversion_and_native_graph_match_reference(tmp_path: Path) -> None:
     torch.default_generator.manual_seed(19)
     profile = Profile((1, 1, 1, 1))
-    reference = build_reference(profile.depths)
-    with torch.no_grad():
-        for module in reference.modules():
-            if isinstance(module, (torch.nn.BatchNorm2d, torch.nn.BatchNorm3d)):
-                assert module.running_mean is not None
-                assert module.running_var is not None
-                module.running_mean.uniform_(-0.2, 0.2)
-                module.running_var.uniform_(0.5, 1.5)
-                module.weight.uniform_(0.5, 1.5)
-                module.bias.uniform_(-0.1, 0.1)
+    reference = seeded_reference(PHENOTYPE_COUNT)
     source, bundle = tmp_path / "seeded.pt", tmp_path / "native"
     torch.save(
         {f"encode_image.i3_resnet.{k}": v for k, v in reference.state_dict().items()}, source
@@ -121,36 +125,87 @@ def test_seeded_checkpoint_conversion_and_native_graph_match_reference(tmp_path:
     assert result == {
         "outputs": {
             "features": str(output / "features.npz"),
+            "phenotypes": str(output / "phenotypes.csv"),
             "metadata": str(output / "features.json"),
         },
         "artifacts": {
             "features": artifact(kind="feature_tensor", coordinate_space="not_applicable"),
+            "phenotypes": artifact(kind="class_label", coordinate_space="not_applicable"),
             "metadata": artifact(kind="report", coordinate_space="not_applicable"),
         },
         "details": metadata,
     }
+    with torch.inference_mode():
+        pooled, phenotypes = (value.numpy() for value in run_reference(reference, image))
     with np.load(output / "features.npz", allow_pickle=False) as saved:
         assert set(saved.files) == {"pooled", *(f"stage.{i}" for i in range(4))}
-        with torch.inference_mode():
-            expected = cast(torch.Tensor, reference(image)).numpy()
-        np.testing.assert_allclose(saved["pooled"], expected, rtol=2e-4, atol=2e-5)
+        np.testing.assert_allclose(saved["pooled"], pooled, rtol=2e-4, atol=2e-5)
+    # Each CSV row must carry the upstream label for the output it reports.
+    with (output / "phenotypes.csv").open(newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    labels = phenotype_labels()
+    order = {code: index for index, (code, _name) in enumerate(labels)}
+    assert len(rows) == len(labels) == len(order)
+    indices = [order[row["phecode"]] for row in rows]
+    assert [row["phenotype"] for row in rows] == [labels[i][1] for i in indices]
+    saved_probabilities = np.array([float(row["probability"]) for row in rows], np.float32)
+    assert np.all(np.diff(saved_probabilities) <= 0)
+    np.testing.assert_allclose(saved_probabilities, phenotypes[0, indices], rtol=2e-4, atol=2e-5)
+    assert metadata["top_phenotypes"][0][0]["phecode"] == rows[0]["phecode"]
 
 
-@pytest.mark.skipif(not os.environ.get("MERLIN_CHECKPOINT"), reason="released weights not selected")
+def test_seeded_five_year_checkpoint_and_runner_match_reference(tmp_path: Path) -> None:
+    torch.default_generator.manual_seed(29)
+    reference = seeded_reference(FIVE_YEAR_COUNT)
+    source, bundle = tmp_path / "five-year.pt", tmp_path / "native"
+    # Upstream saves this checkpoint as the bare image-tower state dictionary.
+    torch.save(reference.state_dict(), source)
+    convert(source, bundle, Profile((1, 1, 1, 1)))
+    image = torch.randn(2, 1, 20, 22, 24)
+    compare(reference, bundle, image)
+    source, output = tmp_path / "input.npy", tmp_path / "output"
+    np.save(source, image.numpy(), allow_pickle=False)
+    result = five_year.run(input_path=str(source), weights_path=str(bundle), output_dir=str(output))
+    report = json.loads((output / "predictions.json").read_text())
+    assert result == {
+        "outputs": {"predictions": str(output / "predictions.json")},
+        "artifacts": {
+            "predictions": artifact(kind="class_label", coordinate_space="not_applicable"),
+        },
+        "details": report,
+    }
+    with torch.inference_mode():
+        expected = run_reference(reference, image)[1].numpy()
+    rows = cast(list[list[dict[str, object]]], report["predictions"])
+    assert [[(p["code"], p["disease"]) for p in row] for row in rows] == [
+        list(FIVE_YEAR_DISEASES)
+    ] * 2
+    saved = np.array([[p["probability"] for p in row] for row in rows], np.float32)
+    np.testing.assert_allclose(saved, expected, rtol=2e-4, atol=2e-5)
+
+
+@pytest.mark.parametrize(
+    "variable, classes",
+    [("MERLIN_CHECKPOINT", PHENOTYPE_COUNT), ("MERLIN_FIVE_YEAR_CHECKPOINT", FIVE_YEAR_COUNT)],
+)
 @pytest.mark.parametrize("seed, shape", [(23, (64, 64, 32)), (37, (48, 64, 40))])
 def test_released_checkpoint_full_network_on_synthetic_volume(
-    tmp_path: Path, seed: int, shape: tuple[int, int, int]
+    tmp_path: Path, variable: str, classes: int, seed: int, shape: tuple[int, int, int]
 ) -> None:
+    selected = os.environ.get(variable)
+    if not selected:
+        pytest.skip(f"{variable} not set to a released checkpoint")
     torch.default_generator.manual_seed(seed)
-    source = Path(os.environ["MERLIN_CHECKPOINT"])
-    reference = build_reference(Profile().depths)
+    source = Path(selected)
+    reference = build_reference(Profile().depths, classes)
     state = cast(
         dict[str, torch.Tensor],
         torch.load(source, map_location="cpu", mmap=True, weights_only=True),
     )
     prefix = "encode_image.i3_resnet."
-    image_state = {k.removeprefix(prefix): v for k, v in state.items() if k.startswith(prefix)}
-    reference.load_state_dict(image_state, strict=True)
+    if classes == PHENOTYPE_COUNT:
+        state = {k.removeprefix(prefix): v for k, v in state.items() if k.startswith(prefix)}
+    reference.load_state_dict(state, strict=True)
     bundle = tmp_path / "released-native"
     convert(source, bundle)
     compare(reference, bundle, torch.randn(1, 1, *shape))
@@ -169,6 +224,7 @@ def test_released_features_match_real_ct_reference(case: str) -> None:
     assert result.pooled.shape == (1, image.shape[0], 2048)
     with np.load(root / f"{case}.npz", allow_pickle=False) as reference:
         expected = tuple(
-            reference[key] for key in ("pooled", "stage.0", "stage.1", "stage.2", "stage.3")
+            reference[key]
+            for key in ("pooled", "stage.0", "stage.1", "stage.2", "stage.3", "phenotypes")
         )
         assert_features(result, expected)

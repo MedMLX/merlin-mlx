@@ -1,0 +1,237 @@
+"""Input, weight and cohort handling shared by the Merlin runners."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Self, cast
+
+import numpy as np
+from medmlx_core.errors import AssetNotReadyError, InvalidInputError, ModelExecutionError
+from medmlx_core.files import input_file, output_targets
+from medmlx_core.outputs import RunResult as _RunResult
+from medmlx_core.weights import model_folder, weights_file, weights_revision
+from numpy.typing import NDArray
+
+from merlin_mlx.bundle import read_profile
+
+if TYPE_CHECKING:
+    from merlin_mlx.encoder import Encoding, ImageEncoder
+
+type RunResult = _RunResult[dict[str, object]]
+
+# Each bundle's configuration comes first.
+IMAGE_FILES = ("config.json", "model.safetensors", "classifier.safetensors")
+
+
+def _hint(model_id: str, files: tuple[str, ...]) -> str:
+    return (
+        "Omit weights_path to download the converted weights, or pass the converted "
+        f"folder for {model_id} containing {', '.join(files)}."
+    )
+
+
+@dataclass(frozen=True)
+class Case:
+    data: NDArray[np.float32]
+    preparation: dict[str, object] | None
+    targets: dict[str, Path]
+
+
+def read_case(
+    input_path: str,
+    metadata_path: str | None,
+    output_dir: str,
+    overwrite: bool,
+    names: Mapping[str, str],
+) -> Case:
+    """Check the input and output paths, then read or prepare the CT tensor."""
+    source = input_file("input_path", input_path).absolute()
+    sidecar = None
+    if source.name.lower().endswith((".nii", ".nii.gz")):
+        if metadata_path is None:
+            raise InvalidInputError(
+                "CT NIfTI requires metadata_path with Modality=CT and IntensityUnits=HU"
+            )
+        sidecar = input_file("metadata_path", metadata_path)
+    elif source.suffix.lower() == ".npy":
+        if metadata_path is not None:
+            raise InvalidInputError("metadata_path is only valid for NIfTI input")
+    else:
+        raise InvalidInputError("input_path must be .nii, .nii.gz or a prepared .npy tensor")
+    targets = output_targets(
+        output_dir,
+        dict(names),
+        overwrite=overwrite,
+        inputs=[source] if sidecar is None else [source, sidecar],
+    )
+    preparation = None
+    if sidecar is None:
+        data = _read_tensor(source)
+    else:
+        from merlin_mlx.prepare import prepare_volume
+
+        try:
+            data, preparation = prepare_volume(source, sidecar)
+        except InvalidInputError:
+            raise
+        except (ValueError, OSError, EOFError) as error:
+            raise InvalidInputError(f"Cannot prepare CT input: {error}") from error
+    return Case(data, preparation, targets)
+
+
+def checkpoint(
+    model_id: str, weights_path: str | None, files: tuple[str, ...] = IMAGE_FILES
+) -> Path:
+    """Resolve the bundle folder and require its files, downloading if omitted."""
+    folder = model_folder(model_id, weights_path).resolve()
+    for name in files:
+        if name.endswith(".safetensors"):
+            weights_file(model_id, folder, name)
+        elif not (folder / name).is_file():
+            raise AssetNotReadyError(
+                f"Merlin weights not found: {folder / name}",
+                reason=f"missing {name}",
+                hint=_hint(model_id, files),
+            )
+    return folder
+
+
+def load(model_id: str, folder: Path, classes: int, *, reuse: bool) -> ImageEncoder:
+    """Load the bundle and refuse one whose classifier belongs to the other model."""
+    from medmlx_core.runtime import import_mlx
+
+    from merlin_mlx import load_encoder
+
+    import_mlx()
+    try:
+        found = read_profile(folder).classes
+        if found != classes:
+            raise ValueError(f"classifier has {found} outputs; {model_id} needs {classes}")
+        return load_encoder(folder, prepare_for_reuse=reuse)
+    except (OSError, ValueError, KeyError, RuntimeError) as error:
+        raise asset_error(model_id, folder, error, IMAGE_FILES) from error
+
+
+def asset_error(
+    model_id: str, folder: Path, error: Exception, files: tuple[str, ...]
+) -> AssetNotReadyError:
+    return AssetNotReadyError(
+        f"Cannot load Merlin weights from {folder}: {error}",
+        reason="mismatched weights",
+        hint=_hint(model_id, files),
+    )
+
+
+def check_output(targets: Mapping[str, Path], folder: Path) -> None:
+    for target in targets.values():
+        if target.parent.resolve().is_relative_to(folder):
+            raise InvalidInputError("output_dir must be outside weights_path")
+
+
+def encode(encoder: ImageEncoder, case: Case) -> Encoding:
+    from medmlx_core.runtime import import_mlx
+
+    mx = import_mlx()
+    try:
+        return encoder.encode(mx.array(case.data))
+    except (ValueError, RuntimeError) as error:
+        raise ModelExecutionError(f"Merlin encoding failed: {error}") from error
+
+
+def base_metadata(model_id: str, case: Case, folder: Path) -> dict[str, object]:
+    """Report fields common to both runners; callers append their outputs."""
+    return {
+        "model": "merlin-mlx",
+        "model_id": model_id,
+        "backend": "mlx.gpu",
+        "dtype": "float32",
+        "input_layout": "B1HWD",
+        "input_shape": list(case.data.shape),
+        "weights_path": str(folder.resolve()),
+        "weights_revision": weights_revision(folder),
+    }
+
+
+def shortest(value: np.float32) -> float:
+    """Shortest decimal that round-trips the float32 value."""
+    return float(np.format_float_positional(value, unique=True))
+
+
+def write_json(path: Path, data: Mapping[str, object]) -> None:
+    path.write_text(json.dumps(data, indent=2, allow_nan=False) + "\n")
+
+
+def _identity(folder: Path, names: tuple[str, ...]) -> tuple[tuple[int, ...], ...]:
+    """Detect a replaced configuration or checkpoint before reusing loaded weights."""
+    try:
+        files = [(folder / name).stat() for name in names]
+    except OSError as error:
+        raise AssetNotReadyError(f"Cannot read Merlin checkpoint: {error}") from error
+    return tuple((s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns) for s in files)
+
+
+class Session[Encoder]:
+    """Reuse one encoder across sequential cases. Each run owns its output files."""
+
+    def __init__(
+        self,
+        model_id: str,
+        weights_path: str | None,
+        load: Callable[[Path], Encoder],
+        files: tuple[str, ...] = IMAGE_FILES,
+    ) -> None:
+        self._load = load
+        self._files = files
+        self._checkpoint = checkpoint(model_id, weights_path, files)
+        self._identity = _identity(self._checkpoint, files)
+        self._revision = weights_revision(self._checkpoint)
+        self._encoder: Encoder | None = None
+        self._closed = False
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_exception: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        """Release the shared encoder. Repeated calls are safe."""
+        self._encoder = None
+        self._closed = True
+
+    def _prepare(self, targets: Mapping[str, Path]) -> tuple[Path, Encoder]:
+        """Return the fixed weights folder and the encoder, loading it on first use."""
+        if self._closed:
+            raise RuntimeError("Merlin model is closed")
+        check_output(targets, self._checkpoint)
+        if (
+            _identity(self._checkpoint, self._files) != self._identity
+            or weights_revision(self._checkpoint) != self._revision
+        ):
+            raise AssetNotReadyError("Merlin checkpoint changed; load the model again")
+        if self._encoder is None:
+            self._encoder = self._load(self._checkpoint)
+        return self._checkpoint, self._encoder
+
+
+def _read_tensor(source: Path) -> NDArray[np.float32]:
+    """Read a finite float32 ``(B, 1, H, W, D)`` tensor without unpickling."""
+    try:
+        with source.open("rb") as stream:
+            loaded: object = np.load(stream, allow_pickle=False)
+    except (OSError, ValueError, EOFError) as error:
+        raise InvalidInputError(f"input_path is not a readable .npy tensor: {error}") from error
+    if not isinstance(loaded, np.ndarray):
+        raise InvalidInputError("input_path must hold one float32 NumPy tensor")
+    array = cast(NDArray[np.generic], loaded)
+    if array.dtype != np.float32:
+        raise InvalidInputError(f"input_path must be float32, got {array.dtype}")
+    if array.ndim != 5 or array.shape[1] != 1 or min(array.shape) <= 0:
+        raise InvalidInputError(f"input_path must be shaped (B, 1, H, W, D), got {array.shape}")
+    data = cast(NDArray[np.float32], array)
+    if not np.all(np.isfinite(data)):
+        raise InvalidInputError("input_path contains nonfinite values")
+    return data

@@ -23,7 +23,14 @@ from medmlx_core.typing import NeuralRuntime
 from medmlx_core.weights import load_tensors
 
 from merlin_mlx._stem import prepare_stem_weight, stem_convolution
-from merlin_mlx.bundle import DEFAULT_PROFILE, Profile, expected_shapes, read_profile
+from merlin_mlx.bundle import (
+    DEFAULT_PROFILE,
+    FIVE_YEAR_COUNT,
+    Profile,
+    classifier_shapes,
+    expected_shapes,
+    read_profile,
+)
 
 if TYPE_CHECKING:
     from mlx.core import array
@@ -44,17 +51,17 @@ def _nn() -> NeuralRuntime:
 class Encoding:
     pooled: array
     spatial: tuple[array, ...]
+    probabilities: array
 
 
 type Intervention = Callable[[str, array], array]
 
 
-class ImageEncoder:
-    """Preserve Merlin's ImageEmbedding=True forward, including its leading axis.
+class ImageBackbone:
+    """Merlin's I3ResNet from ``conv1`` through ``layer4``, without a head.
 
-    Input: prepared FP32 (B,1,H,W,D). Pooled output: (1,B,2048), unnormalized.
-    Spatial grids: (B,D,H,W,C), after each ResNet stage. Text, phenotype, and
-    risk heads are outside this image-embedding execution path.
+    Input: prepared FP32 (B,1,H,W,D). The convolutions see depth first, as
+    upstream's permute to (B,C,D,H,W) does; every grid is channels last.
     """
 
     def __init__(
@@ -249,21 +256,77 @@ class ImageEncoder:
         pooled = self._mx.mean(x, axis=(1, 2, 3))[None]
         return (pooled, *spatial)
 
-    def encode(self, volume: array, *, intervention: Intervention | None = None) -> Encoding:
+    def _check(self, volume: array) -> None:
         if volume.ndim != 5 or volume.shape[1] != 1 or volume.dtype != self._mx.float32:
             raise ValueError("Expected prepared float32 Merlin volume (B,1,H,W,D)")
         if min(volume.shape) <= 0 or not bool(self._mx.all(self._mx.isfinite(volume)).item()):
             raise ValueError("Volume must be nonempty and finite")
+
+    def grid(self, volume: array) -> array:
+        """Final-stage features, (B,D,H,W,2048), before pooling."""
+        self._check(volume)
+        with self._mx.stream(self._mx.gpu):
+            *_, last = self._forward(volume)
+            finite = self._mx.all(self._mx.isfinite(last))
+            self._mx.eval(last, finite)
+        if not bool(finite.item()):
+            raise ValueError("Merlin produced nonfinite features")
+        return last
+
+
+class ImageEncoder(ImageBackbone):
+    """Preserve Merlin's ImageEmbedding, PhenotypeCls and FiveYearPred forwards.
+
+    Input: prepared FP32 (B,1,H,W,D). Pooled output: (1,B,2048), unnormalized,
+    with the upstream leading axis. Spatial grids: (B,D,H,W,C), after each ResNet
+    stage. Probabilities: (B,classes) sigmoid outputs of the classifier applied to
+    the pooled features: 1,692 phenotypes or six five-year diseases, depending on
+    the checkpoint. The contrastive and text heads are not included.
+    """
+
+    def __init__(
+        self,
+        weights: Mapping[str, array],
+        profile: Profile = DEFAULT_PROFILE,
+        *,
+        prepare_for_reuse: bool = True,
+    ) -> None:
+        head = classifier_shapes(profile)
+        expected = expected_shapes(profile) | head
+        if weights.keys() != expected.keys():
+            raise ValueError(
+                f"Merlin tensor mismatch: missing={sorted(expected.keys() - weights.keys())}, "
+                f"unexpected={sorted(weights.keys() - expected.keys())}"
+            )
+        backbone = {name: value for name, value in weights.items() if name not in head}
+        super().__init__(backbone, profile, prepare_for_reuse=prepare_for_reuse)
+        for name, shape in head.items():
+            value = weights[name]
+            if value.shape != shape or value.dtype != self._mx.float32:
+                raise ValueError(f"Expected {name} shape={shape}, dtype=float32")
+            self.weights[name] = value
+
+    def encode(self, volume: array, *, intervention: Intervention | None = None) -> Encoding:
+        self._check(volume)
         with self._mx.stream(self._mx.gpu):
             pooled, *spatial_outputs = self._forward(volume, intervention=intervention)
             spatial = tuple(spatial_outputs)
+            # Upstream applies its 1x1x1 classifier to the pooled features, then a
+            # sigmoid: one independent probability per output.
+            probabilities = self._mx.sigmoid(
+                self._mx.addmm(
+                    self.weights["classifier.bias"],
+                    pooled[0],
+                    self.weights["classifier.weight"].T,
+                )
+            )
             all_finite = self._mx.all(self._mx.isfinite(pooled))
-            for value in spatial:
+            for value in (*spatial, probabilities):
                 all_finite = all_finite & self._mx.all(self._mx.isfinite(value))
-            self._mx.eval(pooled, spatial, all_finite)
+            self._mx.eval(pooled, spatial, probabilities, all_finite)
             if not bool(all_finite.item()):
                 raise ValueError("Merlin produced nonfinite features")
-        return Encoding(pooled, spatial)
+        return Encoding(pooled, spatial, probabilities)
 
 
 def load_encoder(bundle: str | Path, *, prepare_for_reuse: bool = True) -> ImageEncoder:
@@ -271,10 +334,18 @@ def load_encoder(bundle: str | Path, *, prepare_for_reuse: bool = True) -> Image
     import_mlx()
     root = Path(bundle)
     profile = read_profile(root)
+    # Only used to name the matching Hub repository in setup hints.
+    model_id = "merlin-five-year" if profile.classes == FIVE_YEAR_COUNT else "merlin"
     weights = load_tensors(
         root / "model.safetensors",
-        model_id="merlin",
+        model_id=model_id,
         label="Merlin",
         shapes=expected_shapes(profile),
+    )
+    weights |= load_tensors(
+        root / "classifier.safetensors",
+        model_id=model_id,
+        label="Merlin classifier",
+        shapes=classifier_shapes(profile),
     )
     return ImageEncoder(weights, profile, prepare_for_reuse=prepare_for_reuse)

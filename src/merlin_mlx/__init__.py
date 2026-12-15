@@ -1,4 +1,4 @@
-"""Native MLX Merlin image encoder for CT volumes."""
+"""Native MLX Merlin for CT: image features, report text and report generation."""
 
 from __future__ import annotations
 
@@ -8,13 +8,36 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from merlin_mlx.encoder import ImageEncoder
     from merlin_mlx.medmlx import MerlinModel, load_model, run
+    from merlin_mlx.report_generator import ReportGenerator
+    from merlin_mlx.text_encoder import TextEncoder
 
-__all__ = ["MerlinModel", "load_encoder", "load_model", "run"]
+__all__ = [
+    "MerlinModel",
+    "load_encoder",
+    "load_model",
+    "load_report_generator",
+    "load_text_encoder",
+    "run",
+]
 
 
 def load_encoder(bundle: str | Path, *, prepare_for_reuse: bool = True) -> ImageEncoder:
     """Load a native image bundle when inference is requested."""
     from merlin_mlx.encoder import load_encoder as load
+
+    return load(bundle, prepare_for_reuse=prepare_for_reuse)
+
+
+def load_text_encoder(bundle: str | Path) -> TextEncoder:
+    """Load a native text bundle when report encoding is requested."""
+    from merlin_mlx.text_encoder import load_text_encoder as load
+
+    return load(bundle)
+
+
+def load_report_generator(bundle: str | Path, *, prepare_for_reuse: bool = True) -> ReportGenerator:
+    """Load a native report bundle when report generation is requested."""
+    from merlin_mlx.report_generator import load_report_generator as load
 
     return load(bundle, prepare_for_reuse=prepare_for_reuse)
 

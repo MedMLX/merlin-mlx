@@ -21,7 +21,7 @@ from medmlx_core.runtime import evaluate
 from numpy.typing import NDArray
 
 from merlin_mlx._stem import prepare_stem_weight, stem_convolution
-from merlin_mlx.bundle import Profile, expected_shapes
+from merlin_mlx.bundle import Profile, classifier_shapes, expected_shapes
 from merlin_mlx.encoder import ImageEncoder
 from merlin_mlx.medmlx import run
 from merlin_mlx.prepare import SHAPE, prepare
@@ -32,7 +32,7 @@ _AXIS_ORDERS = list(permutations((0, 1, 2)))
 def _make_stub_weights(profile: Profile, seed: int) -> dict[str, mx.array]:
     rng = np.random.default_rng(seed)
     weights: dict[str, mx.array] = {}
-    for name, shape in expected_shapes(profile).items():
+    for name, shape in (expected_shapes(profile) | classifier_shapes(profile)).items():
         if name.endswith(".running_var") or (name.endswith(".weight") and len(shape) == 1):
             arr = rng.uniform(0.5, 1.5, size=shape).astype(np.float32)
         elif len(shape) == 5:
@@ -212,14 +212,18 @@ def test_encoder_nax_matches_conv3d_and_rejects_nonfinite_or_bad_intervention(
     assert out_nax.pooled.shape == (1, batch, 2048)
     assert len(out_nax.spatial) == 4
     for index, (actual, expected) in enumerate(
-        zip((out_nax.pooled, *out_nax.spatial), (out_ref.pooled, *out_ref.spatial), strict=True)
+        zip(
+            (out_nax.pooled, *out_nax.spatial, out_nax.probabilities),
+            (out_ref.pooled, *out_ref.spatial, out_ref.probabilities),
+            strict=True,
+        )
     ):
         a = np.asarray(actual, dtype=np.float32)
         b = np.asarray(expected, dtype=np.float32)
         assert a.shape == b.shape and np.isfinite(a).all()
         atol = max(2e-5, 16 * float(np.finfo(np.float32).eps) * float(np.max(np.abs(b))))
         np.testing.assert_allclose(a, b, rtol=2e-4, atol=atol)
-        if index > 0:
+        if 0 < index < 5:
             denom = float(np.linalg.norm(b))
             rel_l2 = float(np.linalg.norm(a - b)) / max(denom, 1e-12)
             assert rel_l2 < 1e-5
