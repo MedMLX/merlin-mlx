@@ -39,7 +39,7 @@ A single scan with the `merlin` or `merlin-five-year` `run()` peaked at 1.5 GB.
 ```bash
 uv venv --python 3.13
 source .venv/bin/activate
-uv pip install "merlin-mlx>=0.1.0"
+uv pip install "merlin-mlx>=0.2.0"
 ```
 
 ## Run
@@ -166,7 +166,7 @@ See the [technical notes](https://github.com/MedMLX/merlin-mlx/blob/main/docs/te
 Use the [MedMLX MCP server](https://github.com/MedMLX/medmlx/blob/main/docs/mcp.md) to run `merlin`, `merlin-five-year`, `merlin-text` and `merlin-report` from an MCP client.
 
 ```sh
-uv tool install --python 3.13 --with "merlin-mlx>=0.1.0" "medmlx[mcp]>=0.13.1"
+uv tool install --python 3.13 --with "merlin-mlx>=0.2.0" "medmlx[mcp]>=0.13.1"
 MEDMLX="$(uv tool dir --bin --color never)/medmlx"
 mkdir -p "$HOME/medmlx-work"
 claude mcp add --scope user medmlx -- "$MEDMLX" serve --root "$HOME/medmlx-work"

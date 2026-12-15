@@ -12,7 +12,7 @@ import numpy as np
 from medmlx_core.errors import AssetNotReadyError, InvalidInputError, ModelExecutionError
 from medmlx_core.files import input_file, output_targets
 from medmlx_core.outputs import RunResult as _RunResult
-from medmlx_core.weights import model_folder, weights_file, weights_revision
+from medmlx_core.weights import model_folder, weights_dir, weights_file, weights_revision
 from numpy.typing import NDArray
 
 from merlin_mlx.bundle import read_profile
@@ -87,6 +87,10 @@ def checkpoint(
 ) -> Path:
     """Resolve the bundle folder and require its files, downloading if omitted."""
     folder = model_folder(model_id, weights_path).resolve()
+    if weights_path is None and not all((folder / name).is_file() for name in files):
+        # A download made by merlin-mlx 0.1.0 has no classifier. The unpinned Hub
+        # repository has moved on, so download its current commit again.
+        folder = weights_dir(model_id, refresh=True).resolve()
     for name in files:
         if name.endswith(".safetensors"):
             weights_file(model_id, folder, name)
