@@ -13,6 +13,8 @@ from typing import TYPE_CHECKING, Protocol, cast
 from medmlx_core.runtime import import_mlx
 from medmlx_core.weights import load_tensors
 
+from merlin_mlx._runtime import apply_cache_limit
+
 if TYPE_CHECKING:
     from mlx.core import array
 
@@ -173,7 +175,9 @@ class TextEncoder:
 
     def __init__(self, weights: dict[str, array], profile: TextProfile, tokenizer: Path) -> None:
         # The runtime types ``eval``; the module types everything else.
-        self._evaluate = import_mlx().eval
+        runtime = import_mlx()
+        apply_cache_limit(runtime)
+        self._evaluate = runtime.eval
         import mlx.core as mx
 
         self._mx = mx
@@ -282,7 +286,7 @@ class TextEncoder:
 
 def load_text_encoder(bundle: str | Path) -> TextEncoder:
     """Load a converted text bundle; never unpickle at inference."""
-    import_mlx()
+    apply_cache_limit(import_mlx())
     root = Path(bundle)
     profile = read_text_profile(root)
     weights = load_tensors(

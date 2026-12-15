@@ -22,6 +22,7 @@ from medmlx_core.runtime import import_mlx
 from medmlx_core.typing import NeuralRuntime
 from medmlx_core.weights import load_tensors
 
+from merlin_mlx._runtime import apply_cache_limit
 from merlin_mlx._stem import prepare_stem_weight, stem_convolution
 from merlin_mlx.bundle import (
     DEFAULT_PROFILE,
@@ -72,6 +73,7 @@ class ImageBackbone:
         prepare_for_reuse: bool = True,
     ) -> None:
         mx = import_mlx()
+        apply_cache_limit(mx)
         self._mx = mx
         self._nn = _nn()
         expected = expected_shapes(profile)
@@ -331,7 +333,7 @@ class ImageEncoder(ImageBackbone):
 
 def load_encoder(bundle: str | Path, *, prepare_for_reuse: bool = True) -> ImageEncoder:
     """Load an explicitly converted image-tower bundle; never unpickle at inference."""
-    import_mlx()
+    apply_cache_limit(import_mlx())
     root = Path(bundle)
     profile = read_profile(root)
     # Only used to name the matching Hub repository in setup hints.

@@ -149,7 +149,10 @@ def _report(
 ) -> RunResult:
     from medmlx_core.runtime import import_mlx
 
+    from merlin_mlx._runtime import apply_cache_limit
+
     mx = import_mlx()
+    apply_cache_limit(mx)
     try:
         scans = generator.generate(mx.array(case.data), systems)
     except (ValueError, RuntimeError) as error:

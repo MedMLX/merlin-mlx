@@ -173,7 +173,10 @@ def _embed(
 ) -> RunResult:
     from medmlx_core.runtime import import_mlx
 
+    from merlin_mlx._runtime import apply_cache_limit
+
     mx = import_mlx()
+    apply_cache_limit(mx)
     try:
         encoding = encoder.encode(texts)
         image = None if pooled is None else encoder.project_image(mx.array(pooled))

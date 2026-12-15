@@ -108,8 +108,9 @@ def load(model_id: str, folder: Path, classes: int, *, reuse: bool) -> ImageEnco
     from medmlx_core.runtime import import_mlx
 
     from merlin_mlx import load_encoder
+    from merlin_mlx._runtime import apply_cache_limit
 
-    import_mlx()
+    apply_cache_limit(import_mlx())
     try:
         found = read_profile(folder).classes
         if found != classes:
@@ -138,7 +139,10 @@ def check_output(targets: Mapping[str, Path], folder: Path) -> None:
 def encode(encoder: ImageEncoder, case: Case) -> Encoding:
     from medmlx_core.runtime import import_mlx
 
+    from merlin_mlx._runtime import apply_cache_limit
+
     mx = import_mlx()
+    apply_cache_limit(mx)
     try:
         return encoder.encode(mx.array(case.data))
     except (ValueError, RuntimeError) as error:
