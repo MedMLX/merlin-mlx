@@ -30,7 +30,7 @@ Extract a 2,048-value feature vector, four spatial feature grids and 1,692 pheno
 | `merlin` | 484 MB | 1.9 GB | One 224×224×160 CT per case with a shared encoder on an M5 Max |
 | `merlin-five-year` | 470 MB | 1.9 GB | One 224×224×160 CT per case with a shared encoder on an M5 Max |
 | `merlin-text` | 514 MB | 0.7 GB | Eight reports and prompts of up to 1,024 tokens scored against one CT on an M5 Max |
-| `merlin-report` | 14.3 GB | 16.0 GB | All 13 sections for one 224×224×160 CT on an M5 Max |
+| `merlin-report` | 14.2 GB | 16.0 GB | All 13 sections for one 224×224×160 CT on an M5 Max |
 
 A single scan with the `merlin` or `merlin-five-year` `run()` peaked at 1.5 GB.
 
