@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 from typing import cast
+from zipfile import ZipFile
 
 import numpy as np
 import pytest
@@ -234,8 +235,29 @@ def test_rejects_invalid_direct_arguments_before_weight_download(tmp_path: Path)
     assert not output.exists()
 
 
+def test_reject_damaged_archive_as_prepared_tensor(tmp_path: Path) -> None:
+    source = tmp_path / "input.npy"
+    source.write_bytes(b"PK\x03\x04broken")
+    with pytest.raises(InvalidInputError, match="input_path"):
+        run(
+            input_path=str(source),
+            output_dir=str(tmp_path / "out"),
+            weights_path=str(tmp_path / "absent"),
+        )
+
+
 @pytest.mark.parametrize(
-    "case", ["empty list", "non-string", "no words", "features suffix", "features shape"]
+    "case",
+    [
+        "empty list",
+        "non-string",
+        "no words",
+        "features suffix",
+        "features shape",
+        "truncated archive",
+        "renamed array",
+        "non-array member",
+    ],
 )
 def test_text_refuses_before_loading(tmp_path: Path, case: str) -> None:
     """Refuse bad text or features before resolving weights or writing outputs."""
@@ -249,6 +271,18 @@ def test_text_refuses_before_loading(tmp_path: Path, case: str) -> None:
     elif case == "features shape":
         features = tmp_path / "features.npz"
         np.savez(features, pooled=np.zeros((1, 1, 512), np.float32))
+    elif case == "truncated archive":
+        features = tmp_path / "features.npz"
+        np.savez(features, pooled=np.zeros((1, 1, 2048), np.float32))
+        features.write_bytes(features.read_bytes()[:-12])
+    elif case == "renamed array":
+        features = tmp_path / "features.npz"
+        with features.open("wb") as stream:
+            np.save(stream, np.zeros((1, 1, 2048), np.float32))
+    elif case == "non-array member":
+        features = tmp_path / "features.npz"
+        with ZipFile(features, "w") as archive:
+            archive.writestr("pooled.npy", b"incomplete")
     output = tmp_path / "out"
     with pytest.raises(InvalidInputError):
         text.run(

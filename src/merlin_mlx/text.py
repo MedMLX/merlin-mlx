@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import zlib
+from lzma import LZMAError
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
+from zipfile import BadZipFile
 
 import numpy as np
 from medmlx_core.declarations import ModelDeclaration
@@ -71,12 +74,18 @@ def _pooled(features_path: str | None) -> tuple[Path | None, NDArray[np.float32]
     if source.suffix.lower() != ".npz":
         raise InvalidInputError("features_path must be a features.npz written by merlin")
     try:
-        with np.load(source, allow_pickle=False) as saved:
+        saved: np.lib.npyio.NpzFile[np.generic] | NDArray[np.generic] = np.load(
+            source, allow_pickle=False
+        )
+        if not isinstance(saved, np.lib.npyio.NpzFile):
+            raise ValueError("expected a NumPy archive")
+        with saved:
+            # NumPy returns raw bytes for members without an NPY header.
             pooled = saved["pooled"] if "pooled" in saved.files else None
-    except (OSError, ValueError, EOFError) as error:
-        raise InvalidInputError(f"features_path is not a readable .npz: {error}") from error
+    except (OSError, ValueError, EOFError, BadZipFile, RuntimeError, zlib.error, LZMAError) as exc:
+        raise InvalidInputError(f"features_path is not a readable .npz: {exc}") from exc
     if (
-        pooled is None
+        not isinstance(pooled, np.ndarray)
         or pooled.dtype != np.float32
         or pooled.ndim != 3
         or pooled.shape[0] != 1

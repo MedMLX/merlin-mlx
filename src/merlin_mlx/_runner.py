@@ -7,6 +7,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Self, cast
+from zipfile import BadZipFile
 
 import numpy as np
 from medmlx_core.errors import AssetNotReadyError, InvalidInputError, ModelExecutionError
@@ -230,7 +231,9 @@ def _read_tensor(source: Path) -> NDArray[np.float32]:
     try:
         with source.open("rb") as stream:
             loaded: object = np.load(stream, allow_pickle=False)
-    except (OSError, ValueError, EOFError) as error:
+            if isinstance(loaded, np.lib.npyio.NpzFile):
+                loaded.close()
+    except (OSError, ValueError, EOFError, BadZipFile) as error:
         raise InvalidInputError(f"input_path is not a readable .npy tensor: {error}") from error
     if not isinstance(loaded, np.ndarray):
         raise InvalidInputError("input_path must hold one float32 NumPy tensor")
