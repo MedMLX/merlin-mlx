@@ -99,6 +99,8 @@ def _array(name: str, value: torch.Tensor, shape: tuple[int, ...]) -> NDArray[np
         array = array.transpose(0, 2, 3, 4, 1)
     if array.shape != shape or not np.isfinite(array).all():
         raise ValueError(f"Invalid Merlin tensor: {name}")
+    if name.endswith(".running_var") and np.any(array < 0):
+        raise ValueError(f"Negative BatchNorm variance: {name}")
     return np.ascontiguousarray(array)
 
 

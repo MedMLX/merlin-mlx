@@ -276,3 +276,13 @@ def test_qualification_refuses_bad_second_case(
     else:
         failed = json.loads(report.read_text())["crop64"]["stage.3"]
         assert not failed["passed"] and failed["normalized_l2"] > 1e-5
+
+
+def test_converter_rejects_negative_batchnorm_variance(tmp_path: Path) -> None:
+    state = seeded_reference(FIVE_YEAR_COUNT).state_dict()
+    state["bn1.running_var"][0] = -5e-6
+    source, destination = tmp_path / "source.pt", tmp_path / "weights"
+    torch.save(state, source)
+    with pytest.raises(ValueError, match="variance"):
+        convert(source, destination, Profile((1, 1, 1, 1), FIVE_YEAR_COUNT))
+    assert not destination.exists()

@@ -7,7 +7,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Self, cast
-from zipfile import BadZipFile
+from zipfile import BadZipFile, ZipFile
 
 import numpy as np
 from medmlx_core.errors import AssetNotReadyError, InvalidInputError, ModelExecutionError
@@ -131,10 +131,16 @@ def asset_error(
     )
 
 
-def check_output(targets: Mapping[str, Path], folder: Path) -> None:
+def check_output(
+    targets: Mapping[str, Path], folder: Path, files: tuple[str, ...] = IMAGE_FILES
+) -> None:
+    """Protect both the bundle directory and checkpoint files linked from it."""
+    linked = [folder / name for name in files if (folder / name).is_symlink()]
     for target in targets.values():
         if target.parent.resolve().is_relative_to(folder):
             raise InvalidInputError("output_dir must be outside weights_path")
+        if target.exists() and any(target.samefile(path) for path in linked):
+            raise InvalidInputError(f"Output would replace a linked weights file: {target}")
 
 
 def encode(encoder: ImageEncoder, case: Case) -> Encoding:
@@ -172,6 +178,15 @@ def published_path(path: Path) -> str:
 def shortest(value: np.float32) -> float:
     """Shortest decimal that round-trips the float32 value."""
     return float(np.format_float_positional(value, unique=True))
+
+
+def write_arrays(path: Path, arrays: Mapping[str, NDArray[np.float32]]) -> None:
+    """Write only the declared NPY members, without pickle on any supported NumPy."""
+    # Before NumPy 2.2, savez treats allow_pickle as another array name.
+    with ZipFile(path, "w") as archive:
+        for name, value in arrays.items():
+            with archive.open(f"{name}.npy", "w", force_zip64=True) as member:
+                np.save(member, value, allow_pickle=False)
 
 
 def write_json(path: Path, data: Mapping[str, object]) -> None:
@@ -220,12 +235,12 @@ class Session[Encoder]:
         """Return the fixed weights folder and the encoder, loading it on first use."""
         if self._closed:
             raise RuntimeError("Merlin model is closed")
-        check_output(targets, self._checkpoint)
         if (
             _identity(self._checkpoint, self._files) != self._identity
             or weights_revision(self._checkpoint) != self._revision
         ):
             raise AssetNotReadyError("Merlin checkpoint changed; load the model again")
+        check_output(targets, self._checkpoint, self._files)
         if self._encoder is None:
             self._encoder = self._load(self._checkpoint)
         return self._checkpoint, self._encoder
@@ -238,6 +253,9 @@ def _read_tensor(source: Path) -> NDArray[np.float32]:
             loaded: object = np.load(stream, allow_pickle=False)
             if isinstance(loaded, np.lib.npyio.NpzFile):
                 loaded.close()
+            elif stream.read(1):
+                # np.load stops at the first array even if more scans were appended.
+                raise ValueError("expected one tensor with all scans on the batch axis")
     except (OSError, ValueError, EOFError, BadZipFile) as error:
         raise InvalidInputError(f"input_path is not a readable .npy tensor: {error}") from error
     if not isinstance(loaded, np.ndarray):

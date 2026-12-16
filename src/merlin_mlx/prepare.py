@@ -10,10 +10,8 @@ from __future__ import annotations
 import argparse
 import importlib.metadata
 import json
-import math
 from collections.abc import Sequence
 from pathlib import Path
-from typing import cast
 
 import numpy as np
 from medmlx_core.files import output_targets, publish
@@ -27,6 +25,8 @@ from medmlx_core.transforms import (
     spacing_grid,
 )
 from medmlx_core.volumes import read_monai_volume
+
+from merlin_mlx.bundle import read_json_object
 
 UPSTREAM_REVISION = "e1552df771367aa2589ec7dcfd3151dc91f8ce74"
 SPACING = (1.5, 1.5, 3.0)
@@ -126,34 +126,11 @@ def prepare(
     return result
 
 
-def _metadata_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    """Refuse duplicate fields before JSON decoding discards conflicting CT evidence."""
-    fields = dict(pairs)
-    if len(fields) != len(pairs):
-        raise ValueError("Duplicate field in CT metadata")
-    return fields
-
-
-def _finite_number(value: str) -> float:
-    number = float(value)
-    if not math.isfinite(number):
-        raise ValueError("CT metadata contains a nonfinite number")
-    return number
-
-
 def prepare_volume(
     source: Path, metadata_file: Path, *, include_source_details: bool = False
 ) -> tuple[Float32Array, dict[str, object]]:
     """Prepare a CT in memory, keeping full source details only for the standalone sidecar."""
-    raw: object = json.loads(
-        metadata_file.read_text(),
-        object_pairs_hook=_metadata_fields,
-        parse_float=_finite_number,
-        parse_constant=_finite_number,
-    )
-    if not isinstance(raw, dict):
-        raise ValueError("Expected a CT metadata object")
-    metadata = cast(dict[str, object], raw)
+    metadata = read_json_object(metadata_file, "CT metadata")
     if metadata.get("Modality") != "CT" or metadata.get("IntensityUnits") != "HU":
         raise ValueError("Metadata must establish Modality=CT and IntensityUnits=HU")
 

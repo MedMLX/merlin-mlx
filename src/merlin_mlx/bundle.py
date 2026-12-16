@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import csv
 import json
+import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cache
 from importlib.resources import files
@@ -91,12 +93,45 @@ def expected_shapes(profile: Profile) -> dict[str, tuple[int, ...]]:
     return shapes
 
 
+def read_json_object(path: Path, label: str) -> dict[str, object]:
+    """Read unambiguous CT metadata or model settings before trusting any field."""
+    def fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError(f"Duplicate field in {label}")
+        return result
+
+    def finite_number(value: str) -> float:
+        number = float(value)
+        if not math.isfinite(number):
+            raise ValueError(f"{label} contains a nonfinite number")
+        return number
+
+    raw: object = json.loads(
+        path.read_text(),
+        object_pairs_hook=fields,
+        parse_float=finite_number,
+        parse_constant=finite_number,
+    )
+    if not isinstance(raw, dict):
+        raise ValueError(f"Expected a {label} object")
+    return cast(dict[str, object], raw)
+
+
+def load_tokenizer_file[T](path: Path, from_file: Callable[[str], T]) -> T:
+    """Translate the Rust tokenizer parser's untyped file errors at the binding boundary."""
+    try:
+        return from_file(str(path))
+    except Exception as error:
+        # tokenizers raises the base Exception for malformed tokenizer JSON.
+        if type(error) is not Exception:
+            raise
+        raise ValueError(f"Cannot read {path.name}: {error}") from error
+
+
 def read_profile(root: Path) -> Profile:
     """Validate the converted bundle's format, precision, axes, depths and classes."""
-    raw: object = json.loads((root / "config.json").read_text())
-    if not isinstance(raw, dict):
-        raise ValueError("Expected a converted merlin-mlx-image-v1 bundle")
-    config = cast(dict[str, object], raw)
+    config = read_json_object(root / "config.json", "Merlin image configuration")
     for field, expected in (
         ("format", "merlin-mlx-image-v1"),
         ("dtype", "float32"),

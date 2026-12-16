@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import importlib
-import json
 import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -14,7 +13,7 @@ from medmlx_core.runtime import import_mlx
 from medmlx_core.weights import load_tensors
 
 from merlin_mlx._runtime import apply_cache_limit
-from merlin_mlx.bundle import Profile, expected_shapes
+from merlin_mlx.bundle import Profile, expected_shapes, load_tokenizer_file, read_json_object
 from merlin_mlx.encoder import ImageBackbone
 
 if TYPE_CHECKING:
@@ -136,10 +135,7 @@ class ReportConfig:
 
 def read_report_config(root: Path) -> ReportConfig:
     """Validate the converted report bundle's format, precision and dimensions."""
-    raw: object = json.loads((root / "config.json").read_text())
-    if not isinstance(raw, dict):
-        raise ValueError(f"Expected a converted {REPORT_FORMAT} bundle")
-    config = cast(dict[str, object], raw)
+    config = read_json_object(root / "config.json", "Merlin report configuration")
     if config.get("format") != REPORT_FORMAT:
         raise ValueError(f"Merlin report bundle format must be {REPORT_FORMAT!r}")
     dtype = config.get("decoder_dtype")
@@ -173,8 +169,7 @@ class ReportTokenizer(Protocol):
 
     def encode(self, sequence: str) -> _Encoding: ...
     def decode(self, ids: Sequence[int], skip_special_tokens: bool = True) -> str: ...
-    def token_to_id(self, token: str) -> int | None: ...
-    def get_vocab_size(self) -> int: ...
+    def get_vocab(self) -> dict[str, int]: ...
     def no_padding(self) -> None: ...
     def no_truncation(self) -> None: ...
 
@@ -184,15 +179,19 @@ def read_report_tokenizer(path: Path, vocab_size: int) -> ReportTokenizer:
     from_file = cast(
         Callable[[str], ReportTokenizer], importlib.import_module("tokenizers").Tokenizer.from_file
     )
-    tokenizer = from_file(str(path))
-    if tokenizer.token_to_id("<s>") != BOS_ID or tokenizer.token_to_id("</s>") != EOS_ID:
+    tokenizer = load_tokenizer_file(path, from_file)
+    vocab = tokenizer.get_vocab()
+    if vocab.get("<s>") != BOS_ID or vocab.get("</s>") != EOS_ID:
         raise ValueError("Tokenizer does not match RadLLaMA's start and end tokens")
-    if tokenizer.get_vocab_size() != vocab_size:
+    if len(vocab) != vocab_size or set(vocab.values()) != set(range(vocab_size)):
         raise ValueError("Tokenizer does not match the RadLLaMA vocabulary")
     # Each organ prompt is encoded alone. Saved batch settings can cut it
     # short or add padding tokens that the decoder would treat as prompt text.
     tokenizer.no_padding()
     tokenizer.no_truncation()
+    # Upstream prepends BOS and never appends EOS to the prompt.
+    if tokenizer.encode("").ids != [BOS_ID]:
+        raise ValueError("Tokenizer does not match RadLLaMA's prompt special tokens")
     return tokenizer
 
 

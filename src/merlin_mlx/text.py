@@ -24,6 +24,7 @@ from merlin_mlx._runner import (
     checkpoint,
     published_path,
     shortest,
+    write_arrays,
     write_json,
 )
 from merlin_mlx.text_encoder import IMAGE_FEATURES, TEXT_MODEL_ID, sanitize
@@ -134,7 +135,7 @@ def run(
     """
     texts, (source, pooled), targets = _prepare(text, features_path, output_dir, overwrite)
     folder = checkpoint(MODEL_ID, weights_path, TEXT_FILES)
-    check_output(targets, folder)
+    check_output(targets, folder, TEXT_FILES)
     return _embed(texts, source, pooled, targets, folder, _load(folder))
 
 
@@ -221,7 +222,7 @@ def _embed(
         report["similarity"] = [[shortest(value) for value in row] for row in arrays["similarity"]]
     publish(
         {
-            targets["embeddings"]: lambda path: np.savez(path, allow_pickle=False, **arrays),
+            targets["embeddings"]: lambda path: write_arrays(path, arrays),
             targets["metadata"]: lambda path: write_json(path, report),
         }
     )

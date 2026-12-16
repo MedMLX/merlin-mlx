@@ -25,6 +25,7 @@ from merlin_mlx._runner import (
     published_path,
     read_case,
     shortest,
+    write_arrays,
     write_json,
 )
 from merlin_mlx.bundle import PHENOTYPE_COUNT, phenotype_labels
@@ -180,7 +181,7 @@ def _extract(case: Case, selection: Selection, folder: Path, encoder: ImageEncod
         metadata["preparation"] = case.preparation
     publish(
         {
-            features: lambda path: np.savez(path, allow_pickle=False, **arrays),
+            features: lambda path: write_arrays(path, arrays),
             phenotypes: lambda path: _write_phenotypes(path, probabilities, ranked),
             record: lambda path: write_json(path, metadata),
         }

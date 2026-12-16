@@ -269,3 +269,12 @@ def test_runner_rejects_invalid_tensor_shape_dtype_or_nonfinite(
                 weights_path=str(weights),
                 output_dir=str(root / "out"),
             )
+
+
+def test_reject_negative_batchnorm_variance() -> None:
+    """The normalization epsilon can conceal a small negative running variance."""
+    profile = Profile((1, 1, 1, 1))
+    weights = _make_stub_weights(profile, 0)
+    weights["bn1.running_var"] = mx.full((64,), -5e-6, dtype=mx.float32)
+    with pytest.raises(ValueError, match="variance"):
+        ImageEncoder(weights, profile, prepare_for_reuse=False)

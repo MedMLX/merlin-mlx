@@ -92,8 +92,10 @@ class ImageBackbone:
         # layer, and NAX-packed 3x3x3 stride-1 weights once at load time.
         self._stem_weight = prepare_stem_weight(self.weights["conv1.weight"], mx=mx)
         self._bn_params: dict[str, tuple[array, array]] = {}
+        variances: list[array] = []
         for name in self.weights:
             if name.endswith(".running_var"):
+                variances.append(self.weights[name])
                 key = name.removesuffix(".running_var")
                 alpha = (
                     mx.rsqrt(self.weights[key + ".running_var"] + 1e-5)
@@ -116,12 +118,17 @@ class ImageBackbone:
                         self._packed_conv2[key] = cache.get(conv_weight, layout="ndhwc", mx=mx)
                         if width not in self._zero_biases:
                             self._zero_biases[width] = mx.zeros((width,), dtype=mx.float32)
+        # Epsilon can hide a negative variance while leaving a finite, incorrect gain.
+        valid_variances = mx.all(mx.concatenate(variances) >= 0)
         mx.eval(
+            valid_variances,
             self._stem_weight,
             self._bn_params,
             self._packed_conv2,
             list(self._zero_biases.values()),
         )
+        if not bool(valid_variances.item()):
+            raise ValueError("Invalid BatchNorm running variance")
         # A stored bound method would keep the entire checkpoint alive between runs.
         # Only reusable encoders need a compiled callable per bottleneck.
         self._blocks: dict[tuple[int, int], Callable[[array], array]] = {}

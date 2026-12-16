@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import importlib
-import json
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -14,6 +13,7 @@ from medmlx_core.runtime import import_mlx
 from medmlx_core.weights import load_tensors
 
 from merlin_mlx._runtime import apply_cache_limit
+from merlin_mlx.bundle import load_tokenizer_file, read_json_object
 
 if TYPE_CHECKING:
     from mlx.core import array
@@ -82,14 +82,14 @@ def read_tokenizer(path: Path, vocab_size: int) -> Tokenizer:
     from_file = cast(
         Callable[[str], Tokenizer], importlib.import_module("tokenizers").Tokenizer.from_file
     )
-    tokenizer = from_file(str(path))
+    tokenizer = load_tokenizer_file(path, from_file)
     # Check the start/end pair in the same unpadded mode used for inference.
     tokenizer.no_padding()
     vocab = tokenizer.get_vocab()
     if (
         vocab.get("<pad>") != PAD_ID
         or len(vocab) != vocab_size
-        or max(vocab.values()) >= vocab_size
+        or set(vocab.values()) != set(range(vocab_size))
         or tokenizer.encode("").ids != [0, 2]
     ):
         raise ValueError("Tokenizer does not match the Longformer vocabulary or special tokens")
@@ -141,10 +141,7 @@ def projection_shapes(profile: TextProfile) -> dict[str, tuple[int, ...]]:
 
 def read_text_profile(root: Path) -> TextProfile:
     """Validate the converted text bundle's format, precision and dimensions."""
-    raw: object = json.loads((root / "config.json").read_text())
-    if not isinstance(raw, dict):
-        raise ValueError(f"Expected a converted {TEXT_FORMAT} bundle")
-    config = cast(dict[str, object], raw)
+    config = read_json_object(root / "config.json", "Merlin text configuration")
     for field, expected in (("format", TEXT_FORMAT), ("dtype", "float32")):
         if config.get(field) != expected:
             raise ValueError(f"Merlin text bundle {field} must be {expected!r}")

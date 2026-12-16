@@ -8,7 +8,7 @@ from zipfile import ZipFile
 
 import numpy as np
 import pytest
-from medmlx_core.errors import InvalidInputError
+from medmlx_core.errors import AssetNotReadyError, InvalidInputError
 from medmlx_core.outputs import validate_outputs
 
 from merlin_mlx import five_year, report, text
@@ -60,7 +60,6 @@ def test_run_writes_validated_outputs_and_metadata(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import mlx.core as mx
-    from medmlx_core.errors import AssetNotReadyError
 
     import merlin_mlx
     from merlin_mlx.encoder import Encoding
@@ -133,7 +132,6 @@ def test_cohort_matches_prepared_input_and_reuses_encoder(
     from collections.abc import Callable
 
     import mlx.core as mx
-    from medmlx_core.errors import AssetNotReadyError
     from numpy.typing import NDArray
 
     import merlin_mlx
@@ -246,6 +244,47 @@ def test_rejects_invalid_direct_arguments_before_weight_download(tmp_path: Path)
     assert not output.exists()
 
 
+def test_reject_concatenated_scan_tensors(tmp_path: Path) -> None:
+    """The batch axis must carry all scans, including when a producer appends to a file."""
+    source = tmp_path / "input.npy"
+    with source.open("wb") as stream:
+        for value in (0, 1):
+            np.save(stream, np.full((1, 1, 4, 4, 4), value, np.float32), allow_pickle=False)
+    with pytest.raises(InvalidInputError, match="one"):
+        run(
+            input_path=str(source),
+            output_dir=str(tmp_path / "out"),
+            weights_path=str(tmp_path / "absent"),
+        )
+
+
+@pytest.mark.parametrize("reuse", [False, True])
+def test_overwrite_protects_linked_checkpoint(tmp_path: Path, reuse: bool) -> None:
+    from merlin_mlx import load_model
+
+    weights, output = tmp_path / "weights", tmp_path / "out"
+    fake_bundle(weights)
+    output.mkdir()
+    config = weights / "config.json"
+    target = config.rename(output / "features.json")
+    config.symlink_to(target)
+    original = target.read_bytes()
+    source = tmp_path / "input.npy"
+    np.save(source, np.zeros((1, 1, 4, 4, 4), np.float32), allow_pickle=False)
+    with pytest.raises(InvalidInputError, match="weights"):
+        if reuse:
+            with load_model(weights_path=str(weights)) as model:
+                model.run(input_path=str(source), output_dir=str(output), overwrite=True)
+        else:
+            run(
+                input_path=str(source),
+                weights_path=str(weights),
+                output_dir=str(output),
+                overwrite=True,
+            )
+    assert config.read_bytes() == original
+
+
 def test_reject_damaged_archive_as_prepared_tensor(tmp_path: Path) -> None:
     source = tmp_path / "input.npy"
     source.write_bytes(b"PK\x03\x04broken")
@@ -326,16 +365,13 @@ def test_report_refuses_organ_systems_before_loading(tmp_path: Path, organ_syste
     assert not output.exists()
 
 
-@pytest.mark.parametrize("model", ["text", "report"])
-def test_loaders_check_tokenizer_before_weights(tmp_path: Path, model: str) -> None:
-    """A tokenizer can recognize the special tokens but lack the decoder vocabulary."""
-    from merlin_mlx import load_report_generator, load_text_encoder
-    from merlin_mlx.report_generator import REPORT_FORMAT, DecoderProfile
+def language_bundle(folder: Path, model: str) -> None:
+    from merlin_mlx.report_generator import REPORT_FILES, REPORT_FORMAT, DecoderProfile
     from merlin_mlx.text_encoder import TEXT_FORMAT, TextProfile
 
     if model == "text":
         config = {"format": TEXT_FORMAT, "dtype": "float32", **asdict(TextProfile())}
-        load = load_text_encoder
+        files = text.TEXT_FILES
     else:
         config = {
             "format": REPORT_FORMAT,
@@ -343,10 +379,60 @@ def test_loaders_check_tokenizer_before_weights(tmp_path: Path, model: str) -> N
             "decoder_dtype": "float16",
             **asdict(DecoderProfile()),
         }
-        load = load_report_generator
-    (tmp_path / "config.json").write_text(json.dumps(config))
-    (tmp_path / "tokenizer.json").write_text(
+        files = REPORT_FILES
+    folder.mkdir()
+    for name in files:
+        (folder / name).write_text(json.dumps(config) if name == "config.json" else "{")
+
+
+@pytest.mark.parametrize("model", ["text", "report"])
+def test_loaders_check_tokenizer_before_weights(tmp_path: Path, model: str) -> None:
+    """A tokenizer can recognize the special tokens but lack the decoder vocabulary."""
+    from merlin_mlx import load_report_generator, load_text_encoder
+
+    folder = tmp_path / "bundle"
+    language_bundle(folder, model)
+    load = load_text_encoder if model == "text" else load_report_generator
+    (folder / "tokenizer.json").write_text(
         '{"model":{"type":"WordLevel","vocab":{"<unk>":0,"<s>":1,"</s>":2},"unk_token":"<unk>"}}'
     )
     with pytest.raises(ValueError, match="vocabulary"):
-        load(tmp_path)
+        load(folder)
+
+
+@pytest.mark.parametrize("model", ["text", "report"])
+@pytest.mark.parametrize("defect", ["duplicate heads", "unreadable tokenizer"])
+def test_malformed_language_bundle_is_an_asset_error(
+    tmp_path: Path, model: str, defect: str
+) -> None:
+    weights = tmp_path / "bundle"
+    language_bundle(weights, model)
+    if defect == "duplicate heads":
+        path = weights / "config.json"
+        path.write_text('{"heads":6,' + path.read_text()[1:])
+    output = tmp_path / "out"
+    reason = "Duplicate" if defect == "duplicate heads" else "tokenizer.json"
+    with pytest.raises(AssetNotReadyError, match=reason):
+        if model == "text":
+            text.run(text="liver", weights_path=str(weights), output_dir=str(output))
+        else:
+            source = tmp_path / "ct.npy"
+            np.save(source, np.zeros((1, 1, 4, 4, 4), np.float32), allow_pickle=False)
+            report.run(
+                input_path=str(source), weights_path=str(weights), output_dir=str(output)
+            )
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("unknown, reason", [(7, "vocabulary"), (0, "prompt")])
+def test_report_tokenizer_requires_dense_ids_and_a_start_token(
+    tmp_path: Path, unknown: int, reason: str
+) -> None:
+    from merlin_mlx.report_generator import read_report_tokenizer
+
+    vocab = {"<unk>": unknown, "<s>": 1, "</s>": 2}
+    model = {"type": "WordLevel", "vocab": vocab, "unk_token": "<unk>"}
+    path = tmp_path / "tokenizer.json"
+    path.write_text(json.dumps({"model": model}))
+    with pytest.raises(ValueError, match=reason):
+        read_report_tokenizer(path, len(vocab))

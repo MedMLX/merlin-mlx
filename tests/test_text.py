@@ -117,6 +117,7 @@ def test_seeded_text_bundle_and_runner_match_upstream(tmp_path: Path) -> None:
     assert details["tokens"] == tokens and tokens[-1] == 1024
     assert details["truncated"] == [False] * 5 + [True]
     with np.load(result["outputs"]["embeddings"], allow_pickle=False) as saved:
+        assert set(saved.files) == {"text", "image", "similarity"}
         np.testing.assert_allclose(saved["text"], expected, rtol=2e-4, atol=2e-5)
         np.testing.assert_allclose(saved["image"], image, rtol=2e-4, atol=2e-5)
         np.testing.assert_allclose(saved["similarity"], image @ expected.T, rtol=2e-4, atol=2e-5)

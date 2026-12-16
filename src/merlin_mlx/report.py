@@ -102,7 +102,7 @@ def run(
     systems = _systems(organ_systems)
     case = read_case(input_path, metadata_path, output_dir, overwrite, OUTPUT_NAMES)
     folder = checkpoint(MODEL_ID, weights_path, REPORT_FILES)
-    check_output(case.targets, folder)
+    check_output(case.targets, folder, REPORT_FILES)
     return _report(case, folder, _load(folder, reuse=False), systems)
 
 
