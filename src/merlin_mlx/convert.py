@@ -300,12 +300,22 @@ def convert_report(
     def tensor(key: str, shape: tuple[int, ...]) -> torch.Tensor:
         name = _decoder_source(key)
         value = state[name]
+        # Check each operand before broadcasting or dtype promotion can hide a mismatch.
+        if value.dtype != torch.float32 or tuple(value.shape) != shape:
+            raise ValueError(f"Invalid Merlin decoder tensor: {name}")
         if key.split(".")[-2] in LORA_TARGETS:
             stem = name.removesuffix("base_layer.weight")
             down, up = state[f"{stem}lora_A.default.weight"], state[f"{stem}lora_B.default.weight"]
+            if (
+                down.dtype != torch.float32
+                or up.dtype != torch.float32
+                or down.ndim != 2
+                or down.shape[0] == 0
+                or down.shape[1] != shape[1]
+                or tuple(up.shape) != (shape[0], down.shape[0])
+            ):
+                raise ValueError(f"Invalid Merlin LoRA factors for {name}")
             value = value + (up @ down) * (LORA_ALPHA / down.shape[0])
-        if value.dtype != torch.float32 or tuple(value.shape) != shape:
-            raise ValueError(f"Invalid Merlin decoder tensor: {name}")
         if dtype == "float16" and key not in OUTPUT_TENSORS:
             value = value.to(torch.float16)
         # Checked after the cast: FP16 overflows above 65,504.

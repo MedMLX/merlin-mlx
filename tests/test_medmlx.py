@@ -268,6 +268,7 @@ def test_reject_damaged_archive_as_prepared_tensor(tmp_path: Path) -> None:
         "truncated archive",
         "renamed array",
         "non-array member",
+        "ambiguous pooled",
     ],
 )
 def test_text_refuses_before_loading(tmp_path: Path, case: str) -> None:
@@ -294,6 +295,12 @@ def test_text_refuses_before_loading(tmp_path: Path, case: str) -> None:
         features = tmp_path / "features.npz"
         with ZipFile(features, "w") as archive:
             archive.writestr("pooled.npy", b"incomplete")
+    elif case == "ambiguous pooled":
+        features = tmp_path / "features.npz"
+        with ZipFile(features, "w") as archive:
+            for index, name in enumerate(("pooled.npy", "pooled")):
+                with archive.open(name, "w") as stream:
+                    np.save(stream, np.full((1, 1, 2048), index, np.float32))
     output = tmp_path / "out"
     with pytest.raises(InvalidInputError):
         text.run(

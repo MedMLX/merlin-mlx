@@ -322,7 +322,13 @@ class ReportGenerator:
             logits[seen] = mx.where(
                 picked < 0, picked * REPETITION_PENALTY, picked / REPETITION_PENALTY
             )
-        return cast(int, mx.argmax(logits).item())
+        # A NaN can win argmax and decode as an invisible special token.
+        winner = mx.argmax(logits)
+        finite = mx.all(mx.isfinite(logits))
+        self._evaluate(winner, finite)
+        if not bool(finite.item()):
+            raise ValueError("Merlin produced nonfinite report token scores")
+        return cast(int, winner.item())
 
     def image_tokens(self, volume: array) -> array:
         """Adapter outputs (B, tokens, hidden) in the decoder's dtype."""
@@ -334,7 +340,11 @@ class ReportGenerator:
                 self.adapter["adapter.bias"], tokens, self.adapter["adapter.weight"].T
             )
             projected = projected.astype(self.dtype)
-            self._evaluate(projected)
+            # A finite FP32 adapter output can overflow the FP16 decoder.
+            finite = mx.all(mx.isfinite(projected))
+            self._evaluate(projected, finite)
+        if not bool(finite.item()):
+            raise ValueError("Merlin produced nonfinite report image tokens")
         del grid
         mx.clear_cache()
         return projected

@@ -117,6 +117,27 @@ def test_preparation_requires_ct_and_hu_evidence(
         )
 
 
+@pytest.mark.parametrize(
+    "field, reason",
+    [
+        ('"Modality":"MR"', "Duplicate"),
+        ('"IntensityUnits":"arbitrary"', "Duplicate"),
+        ('"SpatialUnits":"meter"', "Duplicate"),
+        ('"extra":NaN', "nonfinite"),
+        ('"extra":1e999', "nonfinite"),
+    ],
+)
+def test_prepare_refuses_invalid_ct_metadata(tmp_path: Path, field: str, reason: str) -> None:
+    metadata = tmp_path / "input.json"
+    metadata.write_text(
+        "{" + field + ',"Modality":"CT","IntensityUnits":"HU","SpatialUnits":"mm"}'
+    )
+    with pytest.raises(ValueError, match=reason):
+        prepare(
+            tmp_path / "scan.nii.gz", metadata_path=metadata, output_path=tmp_path / "tensor.npy"
+        )
+
+
 class _MutableNiftiImage(Protocol):
     def set_sform(self, affine: NDArray[np.float64], code: int) -> None: ...
     def set_qform(self, affine: None, code: int) -> None: ...

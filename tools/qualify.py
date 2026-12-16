@@ -109,6 +109,7 @@ def _reference(args: argparse.Namespace) -> None:
 
 def _compare(args: argparse.Namespace) -> None:
     import mlx.core as mx
+    from medmlx_core.files import write_atomic
 
     from merlin_mlx import load_encoder
 
@@ -131,6 +132,8 @@ def _compare(args: argparse.Namespace) -> None:
         actual["phenotypes"] = cast(NDArray[np.generic], np.asarray(native.probabilities))
         rows: dict[str, object] = {}
         with np.load(args.reference / f"{name}.npz", allow_pickle=False) as reference:
+            if len(reference.files) != len(set(reference.files)):
+                raise SystemExit(f"{name}: duplicate reference outputs")
             missing = actual.keys() - reference.files
             if missing:
                 raise SystemExit(f"{name}: missing reference outputs {sorted(missing)}")
@@ -138,18 +141,24 @@ def _compare(args: argparse.Namespace) -> None:
                 expected = reference[key]
                 if value.shape != expected.shape:
                     raise SystemExit(f"{name} {key}: got {value.shape}, expected {expected.shape}")
-                difference = value.astype(np.float64) - expected
+                if value.dtype != np.float32 or not np.isfinite(value).all():
+                    raise SystemExit(f"{name} {key}: expected finite FP32 model output")
+                if expected.dtype not in (np.float32, np.float64) or not np.isfinite(
+                    expected
+                ).all():
+                    raise SystemExit(f"{name} {key}: expected a finite FP32 or FP64 reference")
+                # Squaring FP32 reference values can overflow and falsely report zero error.
+                reference64 = expected.astype(np.float64, copy=False)
+                difference = value - reference64
                 grid = key.startswith("stage.")
                 scale = float(np.max(np.abs(expected)))
                 atol = max(2e-5, 16 * np.finfo(np.float32).eps * scale) if grid else 2e-5
                 relative_l2 = float(
                     np.linalg.norm(difference.ravel())
-                    / max(float(np.linalg.norm(expected.ravel())), 1e-30)
+                    / max(float(np.linalg.norm(reference64.ravel())), 1e-30)
                 )
                 passed = bool(
-                    value.dtype == np.float32
-                    and np.isfinite(value).all()
-                    and np.allclose(value, expected, rtol=2e-4, atol=atol)
+                    np.allclose(value, expected, rtol=2e-4, atol=atol)
                     and (not grid or relative_l2 < 1e-5)
                 )
                 failed |= not passed
@@ -163,8 +172,10 @@ def _compare(args: argparse.Namespace) -> None:
                     "passed": passed,
                 }
         reports[name] = rows
-        print(json.dumps({name: rows}), flush=True)
-        args.output.write_text(json.dumps(reports, indent=2) + "\n")
+        print(json.dumps({name: rows}, allow_nan=False), flush=True)
+    # A later incomplete case must not leave a partial report that looks successful.
+    payload = json.dumps(reports, indent=2, allow_nan=False) + "\n"
+    write_atomic(args.output, lambda path: path.write_text(payload))
     if failed:
         raise SystemExit("Numerical qualification failed; see per-output measurements")
 

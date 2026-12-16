@@ -81,8 +81,9 @@ def _pooled(features_path: str | None) -> tuple[Path | None, NDArray[np.float32]
         if not isinstance(saved, np.lib.npyio.NpzFile):
             raise ValueError("expected a NumPy archive")
         with saved:
-            # NumPy returns raw bytes for members without an NPY header.
-            pooled = saved["pooled"] if "pooled" in saved.files else None
+            # NumPy exposes both "pooled" and "pooled.npy" as the same logical key.
+            # A member without an NPY header can also return raw bytes.
+            pooled = saved["pooled"] if saved.files.count("pooled") == 1 else None
     except (OSError, ValueError, EOFError, BadZipFile, RuntimeError, zlib.error, LZMAError) as exc:
         raise InvalidInputError(f"features_path is not a readable .npz: {exc}") from exc
     if (
@@ -94,7 +95,7 @@ def _pooled(features_path: str | None) -> tuple[Path | None, NDArray[np.float32]
         or pooled.shape[1] == 0
         or not np.all(np.isfinite(pooled))
     ):
-        raise InvalidInputError("features_path needs merlin's finite float32 pooled (1, B, 2048)")
+        raise InvalidInputError("features_path needs one finite float32 pooled array (1, B, 2048)")
     return source, cast(NDArray[np.float32], pooled[0])
 
 

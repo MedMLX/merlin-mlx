@@ -32,8 +32,9 @@ def assert_features(actual: Encoding, expected: tuple[NDArray[np.float32], ...])
         absolute = max(2e-5, 16 * float(np.finfo(np.float32).eps) * scale) if grid else 2e-5
         np.testing.assert_allclose(values, wanted, rtol=2e-4, atol=absolute)
         if grid:
-            relative_l2 = np.linalg.norm((values.astype(np.float64) - wanted).ravel()) / max(
-                float(np.linalg.norm(wanted.ravel())), np.finfo(np.float32).tiny
+            reference64 = wanted.astype(np.float64)
+            relative_l2 = np.linalg.norm((values - reference64).ravel()) / max(
+                float(np.linalg.norm(reference64.ravel())), np.finfo(np.float32).tiny
             )
             assert relative_l2 < 1e-5
 
@@ -228,3 +229,50 @@ def test_released_features_match_real_ct_reference(case: str) -> None:
             for key in ("pooled", "stage.0", "stage.1", "stage.2", "stage.3", "phenotypes")
         )
         assert_features(result, expected)
+
+
+@pytest.mark.parametrize("case", ["drift", "incomplete"])
+def test_qualification_refuses_bad_second_case(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """Exercise the comparison CLI with controlled encoder outputs and real NumPy archives."""
+    import runpy
+    import sys
+
+    import merlin_mlx
+
+    class Encoder:
+        def encode(self, values: mx.array) -> Encoding:
+            return Encoding(pooled=values, spatial=(values,) * 4, probabilities=values)
+
+    def load(path: Path) -> Encoder:
+        return Encoder()
+
+    monkeypatch.setattr(merlin_mlx, "load_encoder", load)
+    for name in ("crop48", "crop64"):
+        values = np.array([2e19], np.float32)
+        np.save(tmp_path / f"{name}.npy", values, allow_pickle=False)
+        grids = {f"stage.{i}": values for i in range(4)}
+        if name == "crop64":
+            if case == "incomplete":
+                del grids["stage.3"]
+            else:
+                # Within elementwise tolerance but outside the normalized L2 limit.
+                grids["stage.3"] = values * np.float32(1.0001)
+        np.savez(
+            tmp_path / f"{name}.npz", pooled=values, phenotypes=values, allow_pickle=False, **grids
+        )
+
+    command = Path(__file__).resolve().parents[1] / "tools" / "qualify.py"
+    report = tmp_path / "metrics.json"
+    argv = [str(command), "compare", "--weights", str(tmp_path), "--reference", str(tmp_path)]
+    argv += ["--output", str(report), "--cases", "crop48", "crop64"]
+    monkeypatch.setattr(sys, "argv", argv)
+    reason = "missing reference" if case == "incomplete" else "Numerical qualification failed"
+    with pytest.raises(SystemExit, match=reason):
+        runpy.run_path(str(command), run_name="__main__")
+    if case == "incomplete":
+        assert not report.exists()
+    else:
+        failed = json.loads(report.read_text())["crop64"]["stage.3"]
+        assert not failed["passed"] and failed["normalized_l2"] > 1e-5

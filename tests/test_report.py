@@ -10,6 +10,7 @@ import mlx.core as mx
 import numpy as np
 import pytest
 import torch
+from medmlx_core.errors import ModelExecutionError
 from medmlx_core.outputs import validate_outputs
 from upstream_reference import (
     build_report_reference,
@@ -67,7 +68,8 @@ def _upstream(
     return texts[0], captured[0]
 
 
-def test_seeded_report_bundle_and_runner_match_upstream(tmp_path: Path) -> None:
+@pytest.fixture(scope="module")
+def seeded_report() -> tuple[torch.nn.Module, DecoderProfile]:
     """A narrow four-layer RadLLaMA with upstream's LoRA rank and a one-block-per-stage backbone."""
     torch.default_generator.manual_seed(43)
     profile = DecoderProfile(hidden=64, intermediate=128, layers=4, heads=4)
@@ -79,6 +81,13 @@ def test_seeded_report_bundle_and_runner_match_upstream(tmp_path: Path) -> None:
                 parameter.normal_(0.0, 0.05)
             elif name.endswith("norm.weight"):
                 parameter.uniform_(0.5, 1.5)
+    return reference, profile
+
+
+def test_seeded_report_bundle_and_runner_match_upstream(
+    tmp_path: Path, seeded_report: tuple[torch.nn.Module, DecoderProfile]
+) -> None:
+    reference, profile = seeded_report
     source, bundle = tmp_path / "seeded.pt", tmp_path / "report"
     torch.save(reference.state_dict(), source)
     tokenizer = tmp_path / "tokenizer.json"
@@ -116,6 +125,57 @@ def test_seeded_report_bundle_and_runner_match_upstream(tmp_path: Path) -> None:
             input_path=str(prepared), organ_systems=ORGANS, output_dir=str(tmp_path / "b")
         )
     assert again["details"]["reports"] == result["details"]["reports"]
+
+
+@pytest.mark.parametrize("defect", ["broadcast", "promotion"])
+def test_converter_rejects_malformed_lora_before_merge(
+    tmp_path: Path, seeded_report: tuple[torch.nn.Module, DecoderProfile], defect: str
+) -> None:
+    reference, profile = seeded_report
+    state = reference.state_dict()
+    name = next(k for k in state if k.endswith("q_proj.lora_A.default.weight"))
+    if defect == "broadcast":
+        state[name] = state[name][:, :1].clone()
+    else:
+        base = name.removesuffix("lora_A.default.weight") + "base_layer.weight"
+        state[base] = state[base].half()
+    source, bundle = tmp_path / "source.pt", tmp_path / "bundle"
+    torch.save(state, source)
+    tokenizer = tmp_path / "tokenizer.json"
+    write_report_tokenizer(tokenizer)
+    with pytest.raises(ValueError, match="q_proj"):
+        convert_report(source, tokenizer, bundle, profile, "float32", Profile((1, 1, 1, 1)))
+    assert not bundle.exists()
+
+
+@pytest.mark.parametrize("overflow", ["adapter", "logits"])
+def test_report_rejects_nonfinite_generation(
+    tmp_path: Path, seeded_report: tuple[torch.nn.Module, DecoderProfile], overflow: str
+) -> None:
+    """Finite weights can overflow when projected to FP16 or scored in the decoder."""
+    reference, profile = seeded_report
+    state = reference.state_dict()
+    if overflow == "adapter":
+        state["adapter.linear2.bias"] = torch.full((profile.hidden,), 70000.0)
+    else:
+        name = next(k for k in state if k.endswith("model.norm.weight"))
+        state[name] = torch.full((profile.hidden,), torch.finfo(torch.float32).max)
+    source, bundle = tmp_path / "source.pt", tmp_path / "bundle"
+    torch.save(state, source)
+    tokenizer = tmp_path / "tokenizer.json"
+    write_report_tokenizer(tokenizer)
+    convert_report(source, tokenizer, bundle, profile, "float16", Profile((1, 1, 1, 1)))
+    prepared = tmp_path / "volume.npy"
+    np.save(prepared, np.zeros((1, 1, 32, 32, 16), np.float32))
+    output = tmp_path / "report"
+    with pytest.raises(ModelExecutionError, match="nonfinite"):
+        report.run(
+            input_path=str(prepared),
+            organ_systems=["liver"],
+            weights_path=str(bundle),
+            output_dir=str(output),
+        )
+    assert not output.exists()
 
 
 @pytest.mark.skipif(
