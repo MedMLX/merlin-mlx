@@ -10,9 +10,10 @@ from typing import cast
 import numpy as np
 import pytest
 import torch
+from medmlx_core.errors import ModelExecutionError
 from medmlx_core.outputs import validate_outputs
 from numpy.typing import NDArray
-from upstream_reference import build_text_reference
+from upstream_reference import build_text_reference, save_batch_settings
 
 from merlin_mlx import load_text_encoder, text
 from merlin_mlx.convert import convert_text
@@ -126,8 +127,20 @@ def test_seeded_text_bundle_and_runner_match_upstream(tmp_path: Path) -> None:
     assert json.loads(Path(result["outputs"]["metadata"]).read_text()) == details
 
     # A cohort reuses one encoder and reproduces the single call exactly.
+    save_batch_settings(bundle / "tokenizer.json")
     with text.load_model(weights_path=str(bundle)) as model:
-        again = model.run(text=TEXTS, features_path=str(features), output_dir=str(tmp_path / "b"))
+        output = tmp_path / "b"
+        output.mkdir()
+        (output / "text_embeddings.npz").symlink_to(tmp_path / "earlier.npz")
+        again = model.run(
+            text=TEXTS, features_path=str(features), output_dir=str(output), overwrite=True
+        )
+        assert again["details"]["embeddings_path"] == again["outputs"]["embeddings"]
+        # Finite features can still overflow the FP32 norm and yield false zero scores.
+        np.savez(features, pooled=np.full_like(pooled, 1e20))
+        with pytest.raises(ModelExecutionError, match="norm"):
+            model.run(text="Ascites", features_path=str(features), output_dir=str(tmp_path / "bad"))
+        assert not (tmp_path / "bad").exists()
     with np.load(again["outputs"]["embeddings"], allow_pickle=False) as saved:
         assert saved.files == list(first)
         for name in saved.files:

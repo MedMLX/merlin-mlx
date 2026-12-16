@@ -164,6 +164,11 @@ def base_metadata(model_id: str, case: Case, folder: Path) -> dict[str, object]:
     }
 
 
+def published_path(path: Path) -> str:
+    """Resolve the parent only. Atomic publication replaces any symlink at the leaf."""
+    return str(path.parent.resolve() / path.name)
+
+
 def shortest(value: np.float32) -> float:
     """Shortest decimal that round-trips the float32 value."""
     return float(np.format_float_positional(value, unique=True))

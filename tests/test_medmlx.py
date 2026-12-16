@@ -1,6 +1,7 @@
 """Runner refusals; hermetic, no weights or reference checkout."""
 
 import json
+from dataclasses import asdict
 from pathlib import Path
 from typing import cast
 from zipfile import ZipFile
@@ -85,7 +86,17 @@ def test_run_writes_validated_outputs_and_metadata(
 
     monkeypatch.setattr(merlin_mlx, "load_encoder", load_encoder)
     output = tmp_path / "out"
-    result = run(input_path=str(source), weights_path=str(phenotypes), output_dir=str(output))
+    output.mkdir()
+    previous = tmp_path / "earlier.npz"
+    previous.write_bytes(b"earlier scan")
+    (output / "features.npz").symlink_to(previous)
+    (output / "phenotypes.csv").symlink_to(tmp_path / "earlier.csv")
+    result = run(
+        input_path=str(source), weights_path=str(phenotypes), output_dir=str(output), overwrite=True
+    )
+    assert previous.read_bytes() == b"earlier scan"
+    for role in ("features", "phenotypes"):
+        assert result["details"][f"{role}_path"] == result["outputs"][role]
     _, artifacts = validate_outputs(result)
     assert {role: item["kind"] for role, item in artifacts.items()} == {
         "features": "feature_tensor",
@@ -306,3 +317,29 @@ def test_report_refuses_organ_systems_before_loading(tmp_path: Path, organ_syste
             output_dir=str(output),
         )
     assert not output.exists()
+
+
+@pytest.mark.parametrize("model", ["text", "report"])
+def test_loaders_check_tokenizer_before_weights(tmp_path: Path, model: str) -> None:
+    """A tokenizer can recognize the special tokens but lack the decoder vocabulary."""
+    from merlin_mlx import load_report_generator, load_text_encoder
+    from merlin_mlx.report_generator import REPORT_FORMAT, DecoderProfile
+    from merlin_mlx.text_encoder import TEXT_FORMAT, TextProfile
+
+    if model == "text":
+        config = {"format": TEXT_FORMAT, "dtype": "float32", **asdict(TextProfile())}
+        load = load_text_encoder
+    else:
+        config = {
+            "format": REPORT_FORMAT,
+            "depths": [3, 8, 36, 3],
+            "decoder_dtype": "float16",
+            **asdict(DecoderProfile()),
+        }
+        load = load_report_generator
+    (tmp_path / "config.json").write_text(json.dumps(config))
+    (tmp_path / "tokenizer.json").write_text(
+        '{"model":{"type":"WordLevel","vocab":{"<unk>":0,"<s>":1,"</s>":2},"unk_token":"<unk>"}}'
+    )
+    with pytest.raises(ValueError, match="vocabulary"):
+        load(tmp_path)

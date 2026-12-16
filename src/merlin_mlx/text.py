@@ -22,6 +22,7 @@ from merlin_mlx._runner import (
     asset_error,
     check_output,
     checkpoint,
+    published_path,
     shortest,
     write_json,
 )
@@ -204,7 +205,7 @@ def _embed(
         "dtype": "float32",
         "weights_path": str(folder),
         "weights_revision": weights_revision(folder),
-        "embeddings_path": str(targets["embeddings"].resolve()),
+        "embeddings_path": published_path(targets["embeddings"]),
         "texts": len(texts),
         "tokens": list(encoding.tokens),
         "truncated": list(encoding.truncated),

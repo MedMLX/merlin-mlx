@@ -124,6 +124,14 @@ def report_tokenizer() -> object:
     return chexagent(**_report_settings())
 
 
+def save_batch_settings(path: Path) -> None:
+    """Simulate a tokenizer saved after another task padded and truncated its batches."""
+    tokenizer = importlib.import_module("tokenizers").Tokenizer.from_file(str(path))
+    tokenizer.enable_padding(length=64)
+    tokenizer.enable_truncation(max_length=5)
+    tokenizer.save(str(path))
+
+
 def write_report_tokenizer(destination: Path) -> None:
     """Write the ``tokenizer.json`` the report bundle ships, converted from ``tokenizer.model``."""
     transformers = importlib.import_module("transformers")

@@ -119,6 +119,8 @@ def _compare(args: argparse.Namespace) -> None:
         native = encoder.encode(
             mx.array(np.load(args.reference / f"{name}.npy", allow_pickle=False))
         )
+        if len(native.spatial) != 4:
+            raise SystemExit(f"{name}: expected four spatial grids, got {len(native.spatial)}")
         actual = {"pooled": cast(NDArray[np.generic], np.asarray(native.pooled))}
         actual.update(
             {
@@ -129,8 +131,13 @@ def _compare(args: argparse.Namespace) -> None:
         actual["phenotypes"] = cast(NDArray[np.generic], np.asarray(native.probabilities))
         rows: dict[str, object] = {}
         with np.load(args.reference / f"{name}.npz", allow_pickle=False) as reference:
+            missing = actual.keys() - reference.files
+            if missing:
+                raise SystemExit(f"{name}: missing reference outputs {sorted(missing)}")
             for key, value in actual.items():
                 expected = reference[key]
+                if value.shape != expected.shape:
+                    raise SystemExit(f"{name} {key}: got {value.shape}, expected {expected.shape}")
                 difference = value.astype(np.float64) - expected
                 grid = key.startswith("stage.")
                 scale = float(np.max(np.abs(expected)))
@@ -142,7 +149,6 @@ def _compare(args: argparse.Namespace) -> None:
                 passed = bool(
                     value.dtype == np.float32
                     and np.isfinite(value).all()
-                    and value.shape == expected.shape
                     and np.allclose(value, expected, rtol=2e-4, atol=atol)
                     and (not grid or relative_l2 < 1e-5)
                 )

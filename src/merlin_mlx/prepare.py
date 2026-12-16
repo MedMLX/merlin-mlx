@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import cast
 
 import numpy as np
-from medmlx_core.files import publish
+from medmlx_core.files import output_targets, publish
 from medmlx_core.geometry import torch_mm
 from medmlx_core.metal_resample import bundle_resample
 from medmlx_core.transforms import (
@@ -95,15 +95,28 @@ def prepare(
         raise ValueError("output_path must end in .npy")
     if type(overwrite) is not bool:
         raise ValueError("overwrite must be true or false")
-    for target in (output, record):
-        if target.resolve() in (source, metadata_file):
-            raise ValueError("Preparation outputs would replace an input")
-        if (target.exists() or target.is_symlink()) and not overwrite:
-            raise FileExistsError(f"Output exists: {target}; pass overwrite=True")
+    # Check input aliases before suggesting overwrite. Standalone preparation
+    # raises FileExistsError for ordinary reruns, so it handles that check below.
+    output_targets(
+        output.parent,
+        {"tensor": output.name, "metadata": record.name},
+        overwrite=True,
+        inputs=[source, metadata_file],
+    )
+    if not overwrite:
+        for target in (output, record):
+            if target.exists() or target.is_symlink():
+                raise FileExistsError(f"Output exists: {target}; pass overwrite=True")
     values, result = prepare_volume(source, metadata_file, include_source_details=True)
+
+    def write_tensor(path: Path) -> None:
+        # A stream keeps NumPy from appending another suffix to an uppercase .NPY.
+        with path.open("wb") as stream:
+            np.save(stream, values, allow_pickle=False)
+
     publish(
         {
-            output: lambda path: np.save(path, values, allow_pickle=False),
+            output: write_tensor,
             record: lambda path: path.write_text(
                 json.dumps(result, indent=2, allow_nan=False) + "\n"
             ),

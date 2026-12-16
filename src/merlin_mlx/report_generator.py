@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -80,8 +81,8 @@ class DecoderProfile:
             raise ValueError("hidden must divide into heads of even width")
         if self.layers < DECODER_SHARDS:
             raise ValueError(f"The decoder needs at least {DECODER_SHARDS} layers")
-        if not (self.rope_theta > 0 and self.rms_norm_eps > 0):
-            raise ValueError("rope_theta and rms_norm_eps must be positive")
+        if not all(math.isfinite(x) and x > 0 for x in (self.rope_theta, self.rms_norm_eps)):
+            raise ValueError("rope_theta and rms_norm_eps must be finite and positive")
 
 
 def shard_of(layer: int, profile: DecoderProfile) -> int:
@@ -174,9 +175,11 @@ class ReportTokenizer(Protocol):
     def decode(self, ids: Sequence[int], skip_special_tokens: bool = True) -> str: ...
     def token_to_id(self, token: str) -> int | None: ...
     def get_vocab_size(self) -> int: ...
+    def no_padding(self) -> None: ...
+    def no_truncation(self) -> None: ...
 
 
-def read_report_tokenizer(path: Path) -> ReportTokenizer:
+def read_report_tokenizer(path: Path, vocab_size: int) -> ReportTokenizer:
     """Load RadLLaMA's ``tokenizer.json``; nothing is downloaded."""
     from_file = cast(
         Callable[[str], ReportTokenizer], importlib.import_module("tokenizers").Tokenizer.from_file
@@ -184,6 +187,12 @@ def read_report_tokenizer(path: Path) -> ReportTokenizer:
     tokenizer = from_file(str(path))
     if tokenizer.token_to_id("<s>") != BOS_ID or tokenizer.token_to_id("</s>") != EOS_ID:
         raise ValueError("Tokenizer does not match RadLLaMA's start and end tokens")
+    if tokenizer.get_vocab_size() != vocab_size:
+        raise ValueError("Tokenizer does not match the RadLLaMA vocabulary")
+    # Each organ prompt is encoded alone. Saved batch settings can cut it
+    # short or add padding tokens that the decoder would treat as prompt text.
+    tokenizer.no_padding()
+    tokenizer.no_truncation()
     return tokenizer
 
 
@@ -220,7 +229,7 @@ class ReportGenerator:
         adapter: dict[str, array],
         decoder: dict[str, array],
         profile: DecoderProfile,
-        tokenizer: Path,
+        tokenizer: ReportTokenizer,
     ) -> None:
         runtime = import_mlx()
         apply_cache_limit(runtime)
@@ -235,12 +244,12 @@ class ReportGenerator:
         self.dtype = decoder["embed_tokens.weight"].dtype
         self.precision: DecoderDtype = "float16" if self.dtype == mx.float16 else "float32"
         self._width = profile.hidden // profile.heads
-        self._tokenizer = read_report_tokenizer(tokenizer)
+        self._tokenizer = tokenizer
         self._prompts: dict[str, list[int]] = {}
         for organ in ORGAN_SYSTEMS:
             ids = self._tokenizer.encode(prompt(organ)).ids
             # Upstream drops the start token: the image tokens precede the prompt.
-            if ids[0] != BOS_ID or max(ids) >= profile.vocab:
+            if len(ids) < 2 or ids[0] != BOS_ID or max(ids) >= profile.vocab:
                 raise ValueError("Tokenizer does not match RadLLaMA's vocabulary")
             self._prompts[organ] = ids[1:]
 
@@ -387,6 +396,7 @@ def load_report_generator(bundle: str | Path, *, prepare_for_reuse: bool = True)
 
     root = Path(bundle)
     config = read_report_config(root)
+    tokenizer = read_report_tokenizer(root / "tokenizer.json", config.decoder.vocab)
     image = load_tensors(
         root / "image.safetensors",
         model_id=REPORT_MODEL_ID,
@@ -406,4 +416,4 @@ def load_report_generator(bundle: str | Path, *, prepare_for_reuse: bool = True)
             dtypes={key: dtype for key in shapes if key not in OUTPUT_TENSORS},
         )
     backbone = ImageBackbone(image, config.image, prepare_for_reuse=prepare_for_reuse)
-    return ReportGenerator(backbone, adapter, decoder, config.decoder, root / "tokenizer.json")
+    return ReportGenerator(backbone, adapter, decoder, config.decoder, tokenizer)

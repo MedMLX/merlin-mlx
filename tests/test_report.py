@@ -14,6 +14,7 @@ from medmlx_core.outputs import validate_outputs
 from upstream_reference import (
     build_report_reference,
     randomize_batch_norm,
+    save_batch_settings,
     write_report_tokenizer,
 )
 
@@ -109,6 +110,7 @@ def test_seeded_report_bundle_and_runner_match_upstream(tmp_path: Path) -> None:
     assert json.loads(Path(result["outputs"]["metadata"]).read_text()) == result["details"]
 
     # A cohort reuses one generator and reproduces the single call exactly.
+    save_batch_settings(bundle / "tokenizer.json")
     with report.load_model(weights_path=str(bundle)) as model:
         again = model.run(
             input_path=str(prepared), organ_systems=ORGANS, output_dir=str(tmp_path / "b")

@@ -22,6 +22,7 @@ from merlin_mlx._runner import (
     checkpoint,
     encode,
     load,
+    published_path,
     read_case,
     shortest,
     write_json,
@@ -155,8 +156,8 @@ def _extract(case: Case, selection: Selection, folder: Path, encoder: ImageEncod
         )
         semantics["stage.0-stage.3"] = "Post-ReLU layer1-layer4 grids; no physical-space mapping"
     metadata = base_metadata(MODEL_ID, case, folder) | {
-        "features_path": str(features.resolve()),
-        "phenotypes_path": str(phenotypes.resolve()),
+        "features_path": published_path(features),
+        "phenotypes_path": published_path(phenotypes),
         "arrays": {
             name: {"shape": list(value.shape), "layout": "1BC" if name == "pooled" else "BDHWC"}
             for name, value in arrays.items()

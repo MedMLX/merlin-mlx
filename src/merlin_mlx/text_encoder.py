@@ -77,12 +77,23 @@ class Tokenizer(Protocol):
     def get_vocab(self) -> dict[str, int]: ...
 
 
-def read_tokenizer(path: Path) -> Tokenizer:
+def read_tokenizer(path: Path, vocab_size: int) -> Tokenizer:
     """Load a local ``tokenizer.json``; nothing is downloaded."""
     from_file = cast(
         Callable[[str], Tokenizer], importlib.import_module("tokenizers").Tokenizer.from_file
     )
-    return from_file(str(path))
+    tokenizer = from_file(str(path))
+    # Check the start/end pair in the same unpadded mode used for inference.
+    tokenizer.no_padding()
+    vocab = tokenizer.get_vocab()
+    if (
+        vocab.get("<pad>") != PAD_ID
+        or len(vocab) != vocab_size
+        or max(vocab.values()) >= vocab_size
+        or tokenizer.encode("").ids != [0, 2]
+    ):
+        raise ValueError("Tokenizer does not match the Longformer vocabulary or special tokens")
+    return tokenizer
 
 
 def sanitize(report: str) -> str:
@@ -173,7 +184,9 @@ class TextEncoder:
     768-to-512 projection and is normalized to unit length.
     """
 
-    def __init__(self, weights: dict[str, array], profile: TextProfile, tokenizer: Path) -> None:
+    def __init__(
+        self, weights: dict[str, array], profile: TextProfile, tokenizer: Tokenizer
+    ) -> None:
         # The runtime types ``eval``; the module types everything else.
         runtime = import_mlx()
         apply_cache_limit(runtime)
@@ -183,8 +196,7 @@ class TextEncoder:
         self._mx = mx
         self.weights = weights
         self.profile = profile
-        self._tokenizer = read_tokenizer(tokenizer)
-        self._tokenizer.no_padding()
+        self._tokenizer = tokenizer
         self._tokenizer.enable_truncation(max_length=profile.max_length)
 
     def tokenize(self, text: str) -> tuple[list[int], bool]:
@@ -265,23 +277,25 @@ class TextEncoder:
                 counts.append(len(ids))
                 truncated.append(cut)
             embeddings = self._normalize(mx.concatenate(rows))
-            finite = mx.all(mx.isfinite(embeddings))
-            self._evaluate(embeddings, finite)
-        if not bool(finite.item()):
-            raise ValueError("Merlin produced nonfinite text embeddings")
         return TextEncoding(embeddings, tuple(counts), tuple(truncated))
 
     def project_image(self, pooled: array) -> array:
         """Map (B, 2048) pooled image features to unit-length shared-space embeddings."""
         mx = self._mx
         with mx.stream(mx.gpu):
-            embeddings = self._normalize(self._linear(pooled, "image"))
-            self._evaluate(embeddings)
-        return embeddings
+            return self._normalize(self._linear(pooled, "image"))
 
     def _normalize(self, values: array) -> array:
         """Divide each row by its L2 norm, as upstream's ``x / x.norm(dim=-1, keepdim=True)``."""
-        return values / self._mx.linalg.norm(values, axis=-1, keepdims=True)
+        mx = self._mx
+        norms = mx.linalg.norm(values, axis=-1, keepdims=True)
+        embeddings = values / norms
+        # A finite projection can overflow its float32 norm and silently score zero.
+        valid = mx.all(mx.isfinite(norms) & (norms > 0)) & mx.all(mx.isfinite(embeddings))
+        self._evaluate(embeddings, valid)
+        if not bool(valid.item()):
+            raise ValueError("Merlin cannot normalize zero or nonfinite embedding norms")
+        return embeddings
 
 
 def load_text_encoder(bundle: str | Path) -> TextEncoder:
@@ -289,6 +303,7 @@ def load_text_encoder(bundle: str | Path) -> TextEncoder:
     apply_cache_limit(import_mlx())
     root = Path(bundle)
     profile = read_text_profile(root)
+    tokenizer = read_tokenizer(root / "tokenizer.json", profile.vocab)
     weights = load_tensors(
         root / "text.safetensors",
         model_id=TEXT_MODEL_ID,
@@ -301,4 +316,4 @@ def load_text_encoder(bundle: str | Path) -> TextEncoder:
         label="Merlin projection",
         shapes=projection_shapes(profile),
     )
-    return TextEncoder(weights, profile, root / "tokenizer.json")
+    return TextEncoder(weights, profile, tokenizer)

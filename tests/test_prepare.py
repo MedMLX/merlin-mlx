@@ -29,7 +29,8 @@ def test_ct_preparation_preserves_physical_axes_hu_and_zero_padding(tmp_path: Pa
         np.array([0, 0.5, 1], np.float32)[:, None, None], slab.shape
     )
     for orientation in ("RAS", "LPS"):
-        source, output = tmp_path / f"{orientation}.nii.gz", tmp_path / f"{orientation}.npy"
+        source = tmp_path / f"{orientation}.nii.gz"
+        output = tmp_path / ("RAS.npy" if orientation == "RAS" else "LPS.NPY")
         affine = np.diag([1.5, 1.5, 3.0, 1.0])
         values = slab
         if orientation == "LPS":
@@ -43,6 +44,26 @@ def test_ct_preparation_preserves_physical_axes_hu_and_zero_padding(tmp_path: Pa
         assert json.loads(output.with_suffix(".json").read_text()) == record
         with pytest.raises(FileExistsError):
             prepare(source, metadata_path=metadata, output_path=output)
+
+
+def test_prepare_overwrite_preserves_metadata_alias(tmp_path: Path) -> None:
+    """Case-only aliases on macOS can make the output sidecar replace the CT metadata."""
+    nib = importlib.import_module("nibabel")
+    create = cast(Callable[[NDArray[np.float32], NDArray[np.float64]], object], nib.Nifti1Image)
+    save = cast(Callable[[object, Path], None], nib.save)
+    source = tmp_path / "source.nii.gz"
+    save(create(np.zeros((3, 4, 5), np.float32), np.diag([1.5, 1.5, 3.0, 1.0])), source)
+    metadata, record = tmp_path / "ct.json", tmp_path / "CT.json"
+    original = b'{"Modality":"CT","IntensityUnits":"HU","SpatialUnits":"mm"}'
+    metadata.write_bytes(original)
+    if not record.exists():  # Case-sensitive filesystem
+        record.hardlink_to(metadata)
+    output = tmp_path / "CT.npy"
+    for overwrite in (False, True):
+        with pytest.raises(ValueError, match="input"):
+            prepare(source, metadata_path=metadata, output_path=output, overwrite=overwrite)
+    assert metadata.read_bytes() == original
+    assert not output.exists()
 
 
 class _UnitHeader(Protocol):

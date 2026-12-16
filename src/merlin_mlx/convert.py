@@ -46,7 +46,6 @@ from merlin_mlx.report_generator import (
     read_report_tokenizer,
 )
 from merlin_mlx.text_encoder import (
-    PAD_ID,
     TEXT_FORMAT,
     TextProfile,
     projection_shapes,
@@ -193,9 +192,7 @@ def convert_text(
     """
     profile = profile or TextProfile()
     state = _read_state(source, destination)
-    vocabulary = read_tokenizer(tokenizer).get_vocab()
-    if vocabulary.get("<pad>") != PAD_ID or max(vocabulary.values()) >= profile.vocab:
-        raise ValueError("Tokenizer does not match the Longformer vocabulary")
+    read_tokenizer(tokenizer, profile.vocab)
     expected = text_shapes(profile)
     text: Tensors = {}
     for name, value in state.items():
@@ -270,8 +267,7 @@ def convert_report(
 
     profile = profile or DecoderProfile()
     state = _read_state(source, destination)
-    if read_report_tokenizer(tokenizer).get_vocab_size() != profile.vocab:
-        raise ValueError("Tokenizer does not match the RadLLaMA vocabulary")
+    read_report_tokenizer(tokenizer, profile.vocab)
     wanted = image_shapes(image, profile)
     features: Tensors = {}
     for name, value in state.items():
