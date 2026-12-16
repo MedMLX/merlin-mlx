@@ -163,16 +163,13 @@ See the [technical notes](https://github.com/MedMLX/merlin-mlx/blob/main/docs/te
 
 ## Use with MedMLX
 
-Use the [MedMLX MCP server](https://github.com/MedMLX/medmlx/blob/main/docs/mcp.md) to run `merlin`, `merlin-five-year`, `merlin-text` and `merlin-report` from an MCP client.
+Follow the [MedMLX MCP setup guide](https://github.com/MedMLX/medmlx/blob/main/docs/mcp.md) to run `merlin`, `merlin-five-year`, `merlin-text` and `merlin-report` from an MCP client.
 
 ```sh
 uv tool install --python 3.13 --with "merlin-mlx>=0.2.0" "medmlx[mcp]>=0.13.1"
-MEDMLX="$(uv tool dir --bin --color never)/medmlx"
-mkdir -p "$HOME/medmlx-work"
-claude mcp add --scope user medmlx -- "$MEDMLX" serve --root "$HOME/medmlx-work"
 ```
 
-For Codex, use `codex mcp add medmlx -- "$MEDMLX" serve --root "$HOME/medmlx-work"`. Other MCP clients take the same command and arguments. From the folder with your scan and metadata, the same install provides the CLI.
+Run these commands from the folder with your scan and metadata.
 
 ```sh
 medmlx describe merlin
@@ -197,7 +194,7 @@ with medmlx.start_cohort("merlin", preparation={}, cases=cases) as cohort:
         print(result.index, result.outputs if result.ok else result.error)
 ```
 
-> **For AI agents** — Prefer the MedMLX MCP tools (`list_models`, `describe_model`, `model_readiness`, `run_model`, `get_job`) for individual scans.
+For a single scan, pass the same arguments to `run_model` and track progress with `get_job`.
 
 ## License
 
