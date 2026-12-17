@@ -44,6 +44,22 @@ class Case:
     targets: dict[str, Path]
 
 
+def validate_input(input_path: str | Path, metadata_path: str | Path | None) -> None:
+    """Check the CT and sidecar pairing without reading files."""
+    source = Path(input_path)
+    if isinstance(metadata_path, str) and not metadata_path.strip():
+        raise InvalidInputError("metadata_path must be a nonempty path")
+    # The hub converts DICOM directories to NIfTI after checking arguments.
+    # Only the worker can reject a file with an unrecognized extension.
+    if source.suffix.lower() != ".npy":
+        if metadata_path is None:
+            raise InvalidInputError(
+                "CT NIfTI requires metadata_path with Modality=CT and IntensityUnits=HU"
+            )
+    elif metadata_path is not None:
+        raise InvalidInputError("metadata_path is only valid for NIfTI input")
+
+
 def read_case(
     input_path: str,
     metadata_path: str | None,
@@ -53,18 +69,10 @@ def read_case(
 ) -> Case:
     """Check the input and output paths, then read or prepare the CT tensor."""
     source = input_file("input_path", input_path).absolute()
-    sidecar = None
-    if source.name.lower().endswith((".nii", ".nii.gz")):
-        if metadata_path is None:
-            raise InvalidInputError(
-                "CT NIfTI requires metadata_path with Modality=CT and IntensityUnits=HU"
-            )
-        sidecar = input_file("metadata_path", metadata_path)
-    elif source.suffix.lower() == ".npy":
-        if metadata_path is not None:
-            raise InvalidInputError("metadata_path is only valid for NIfTI input")
-    else:
+    if not source.name.lower().endswith((".nii", ".nii.gz", ".npy")):
         raise InvalidInputError("input_path must be .nii, .nii.gz or a prepared .npy tensor")
+    validate_input(source, metadata_path)
+    sidecar = input_file("metadata_path", metadata_path) if metadata_path is not None else None
     targets = output_targets(
         output_dir,
         dict(names),

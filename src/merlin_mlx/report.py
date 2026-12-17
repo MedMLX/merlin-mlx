@@ -21,6 +21,7 @@ from merlin_mlx._runner import (
     checkpoint,
     clear_mlx_cache,
     read_case,
+    validate_input,
     write_json,
 )
 from merlin_mlx.report_generator import (
@@ -82,16 +83,15 @@ def _systems(organ_systems: object) -> tuple[str, ...]:
 def validate_arguments(
     *,
     input_path: str,
-    output_dir: str,
     metadata_path: str | None = None,
-    organ_systems: list[str] | None = None,
-    weights_path: str | None = None,
-    overwrite: bool = False,
+    organ_systems: object = None,
     quantize: Quantize | None = None,
+    **_: object,
 ) -> None:
     """Check the report options before any file is read or weights are downloaded."""
     _systems(organ_systems)
     parse_quantize(quantize)
+    validate_input(input_path, metadata_path)
 
 
 def run(

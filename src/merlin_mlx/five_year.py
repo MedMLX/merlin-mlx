@@ -23,6 +23,7 @@ from merlin_mlx._runner import (
     load,
     read_case,
     shortest,
+    validate_input,
     write_json,
 )
 from merlin_mlx.bundle import FIVE_YEAR_COUNT, FIVE_YEAR_DISEASES
@@ -37,6 +38,7 @@ MODEL: ModelDeclaration = {
     "task": "feature-extraction",
     "run": "merlin_mlx.five_year:run",
     "cohort": "merlin_mlx.five_year:load_model",
+    "validate_arguments": "merlin_mlx.five_year:validate_arguments",
     # Peak across sequential NIfTI cases with a shared encoder on an M5 Max.
     "peak_memory_gb": 1.9,
     "summary": (
@@ -53,6 +55,16 @@ MODEL: ModelDeclaration = {
 
 # ``run`` returns the ``predictions`` role.
 OUTPUT_NAMES = {"predictions": "predictions.json"}
+
+
+def validate_arguments(
+    *,
+    input_path: str,
+    metadata_path: str | None = None,
+    **_: object,
+) -> None:
+    """Check input suffix and NIfTI metadata requirement without reading files."""
+    validate_input(input_path, metadata_path)
 
 
 def run(

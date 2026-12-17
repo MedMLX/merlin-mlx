@@ -27,6 +27,7 @@ from merlin_mlx._runner import (
     published_path,
     read_case,
     shortest,
+    validate_input,
     write_arrays,
     write_json,
 )
@@ -42,6 +43,7 @@ MODEL: ModelDeclaration = {
     "task": "feature-extraction",
     "run": "merlin_mlx.medmlx:run",
     "cohort": "merlin_mlx.medmlx:load_model",
+    "validate_arguments": "merlin_mlx.medmlx:validate_arguments",
     # Peak across sequential NIfTI cases with a shared encoder on an M5 Max.
     "peak_memory_gb": 1.9,
     "summary": (
@@ -68,6 +70,23 @@ OUTPUT_NAMES = {
 TOP_PHENOTYPES = 5
 
 
+def _validate_selection(output_selection: object) -> None:
+    if output_selection not in ("all", "pooled"):
+        raise InvalidInputError("output_selection must be 'all' or 'pooled'")
+
+
+def validate_arguments(
+    *,
+    input_path: str,
+    metadata_path: str | None = None,
+    output_selection: object = "all",
+    **_: object,
+) -> None:
+    """Check Merlin encoder options and input pairing without reading files."""
+    _validate_selection(output_selection)
+    validate_input(input_path, metadata_path)
+
+
 def _case(
     input_path: str,
     metadata_path: str | None,
@@ -75,8 +94,7 @@ def _case(
     overwrite: bool,
     output_selection: Selection,
 ) -> Case:
-    if output_selection not in ("all", "pooled"):
-        raise InvalidInputError("output_selection must be 'all' or 'pooled'")
+    _validate_selection(output_selection)
     return read_case(input_path, metadata_path, output_dir, overwrite, OUTPUT_NAMES)
 
 

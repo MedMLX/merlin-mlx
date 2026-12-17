@@ -40,6 +40,7 @@ MODEL: ModelDeclaration = {
     "task": "feature-extraction",
     "run": "merlin_mlx.text:run",
     "cohort": "merlin_mlx.text:load_model",
+    "validate_arguments": "merlin_mlx.text:validate_arguments",
     # Report and prompt embeddings with image scoring on an M5 Max.
     "peak_memory_gb": 0.7,
     "summary": (
@@ -67,6 +68,34 @@ def _texts(text: object) -> list[str]:
     if not all(isinstance(item, str) and sanitize(item) for item in texts):
         raise InvalidInputError("Each text must be a string with at least one word or symbol")
     return cast(list[str], texts)
+
+
+def _validate_features_path(features_path: object) -> None:
+    if features_path is None:
+        return
+    if isinstance(features_path, str):
+        if not features_path.strip():
+            raise InvalidInputError("features_path must be a features.npz written by merlin")
+        path = Path(features_path)
+    elif isinstance(features_path, Path):
+        if not features_path.parts:
+            raise InvalidInputError("features_path must be a features.npz written by merlin")
+        path = features_path
+    else:
+        raise InvalidInputError("features_path must be a features.npz written by merlin")
+    if path.suffix.lower() != ".npz":
+        raise InvalidInputError("features_path must be a features.npz written by merlin")
+
+
+def validate_arguments(
+    *,
+    text: object,
+    features_path: object = None,
+    **_: object,
+) -> None:
+    """Check text inputs and features_path suffix without reading files."""
+    _texts(text)
+    _validate_features_path(features_path)
 
 
 def _pooled(features_path: str | None) -> tuple[Path | None, NDArray[np.float32] | None]:
