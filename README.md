@@ -166,7 +166,7 @@ See the [technical notes](https://github.com/MedMLX/merlin-mlx/blob/main/docs/te
 Follow the [MedMLX MCP setup guide](https://github.com/MedMLX/medmlx/blob/main/docs/mcp.md) to run `merlin`, `merlin-five-year`, `merlin-text` and `merlin-report` from an MCP client.
 
 ```sh
-uv tool install --python 3.13 --with "merlin-mlx>=0.2.1" "medmlx[mcp]>=0.13.1"
+uv tool install --python 3.13 "medmlx[all,mcp]"
 ```
 
 Run these commands from the folder with your scan and metadata.
