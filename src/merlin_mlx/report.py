@@ -11,6 +11,7 @@ from medmlx_core.files import publish
 from medmlx_core.outputs import artifact
 
 from merlin_mlx._runner import (
+    CT_INPUTS,
     Case,
     RunResult,
     Session,
@@ -45,6 +46,7 @@ MODEL: ModelDeclaration = {
         "Draft findings for 13 abdominal organ systems from a CT with Merlin's "
         "image encoder and RadLLaMA; FP16 decoder."
     ),
+    "input_requirements": CT_INPUTS,
     "example_arguments": {
         "input_path": "ct.nii.gz",
         "metadata_path": "ct.json",
@@ -149,10 +151,7 @@ def _report(
 ) -> RunResult:
     from medmlx_core.runtime import import_mlx
 
-    from merlin_mlx._runtime import apply_cache_limit
-
     mx = import_mlx()
-    apply_cache_limit(mx)
     try:
         scans = generator.generate(mx.array(case.data), systems)
     except (ValueError, RuntimeError) as error:

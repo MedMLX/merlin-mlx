@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING, Protocol, cast
 from medmlx_core.runtime import import_mlx
 from medmlx_core.weights import load_tensors
 
-from merlin_mlx._runtime import apply_cache_limit
 from merlin_mlx.bundle import load_tokenizer_file, read_json_object
 
 if TYPE_CHECKING:
@@ -186,7 +185,6 @@ class TextEncoder:
     ) -> None:
         # The runtime types ``eval``; the module types everything else.
         runtime = import_mlx()
-        apply_cache_limit(runtime)
         self._evaluate = runtime.eval
         import mlx.core as mx
 
@@ -297,7 +295,6 @@ class TextEncoder:
 
 def load_text_encoder(bundle: str | Path) -> TextEncoder:
     """Load a converted text bundle; never unpickle at inference."""
-    apply_cache_limit(import_mlx())
     root = Path(bundle)
     profile = read_text_profile(root)
     tokenizer = read_tokenizer(root / "tokenizer.json", profile.vocab)

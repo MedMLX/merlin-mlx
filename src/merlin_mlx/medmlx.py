@@ -14,6 +14,7 @@ from medmlx_core.outputs import artifact
 from numpy.typing import NDArray
 
 from merlin_mlx._runner import (
+    CT_INPUTS,
     Case,
     RunResult,
     Session,
@@ -46,6 +47,7 @@ MODEL: ModelDeclaration = {
         "Extract 2,048 CT features, optional grids and 1,692 phenotype probabilities "
         "from NIfTI or prepared tensors."
     ),
+    "input_requirements": CT_INPUTS,
     "example_arguments": {
         "input_path": "ct.nii.gz",
         "metadata_path": "ct.json",
@@ -141,7 +143,7 @@ def load_model(*, weights_path: str | None = None) -> MerlinModel:
 
 
 def _extract(case: Case, selection: Selection, folder: Path, encoder: ImageEncoder) -> RunResult:
-    result = encode(encoder, case)
+    result = encode(encoder, case, include_spatial=selection == "all")
     labels = phenotype_labels()
     features, phenotypes, record = (case.targets[role] for role in OUTPUT_NAMES)
     arrays = {"pooled": np.asarray(result.pooled, dtype=np.float32)}

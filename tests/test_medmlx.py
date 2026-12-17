@@ -13,7 +13,16 @@ from medmlx_core.outputs import validate_outputs
 
 from merlin_mlx import five_year, report, text
 from merlin_mlx.bundle import FIVE_YEAR_COUNT, PHENOTYPE_COUNT
-from merlin_mlx.medmlx import Selection, run
+from merlin_mlx.medmlx import MODEL, Selection, run
+
+
+def test_ct_runners_describe_the_input_path() -> None:
+    for model in (MODEL, five_year.MODEL, report.MODEL):
+        assert model.get("input_requirements") == [
+            {"images": {"input_path": {"modality": "CT", "units": "HU"}}}
+        ]
+        example = model.get("example_arguments")
+        assert example is not None and "input_path" in example
 
 
 def fake_bundle(folder: Path, classes: int = PHENOTYPE_COUNT) -> None:
@@ -74,9 +83,10 @@ def test_run_writes_validated_outputs_and_metadata(
         def __init__(self, classes: int) -> None:
             self.classes = classes
 
-        def encode(self, values: mx.array) -> Encoding:
+        def encode(self, values: mx.array, *, include_spatial: bool) -> Encoding:
             return Encoding(
-                pooled=values, spatial=(values,), probabilities=mx.zeros((1, self.classes))
+                pooled=values, spatial=(values,) if include_spatial else (),
+                probabilities=mx.zeros((1, self.classes))
             )
 
     def load_encoder(path: str | Path, *, prepare_for_reuse: bool) -> Encoder:
@@ -151,10 +161,11 @@ def test_cohort_matches_prepared_input_and_reuses_encoder(
     loads: list[bool] = []
 
     class Encoder:
-        def encode(self, values: mx.array) -> Encoding:
+        def encode(self, values: mx.array, *, include_spatial: bool) -> Encoding:
             center = values[:, :, 112, 112, 80]
             return Encoding(
-                pooled=center[None], spatial=(center,) * 4, probabilities=mx.zeros((1, 1692))
+                pooled=center[None], spatial=(center,) * 4 if include_spatial else (),
+                probabilities=mx.zeros((1, 1692))
             )
 
     def load_encoder(path: Path, *, prepare_for_reuse: bool) -> Encoder:

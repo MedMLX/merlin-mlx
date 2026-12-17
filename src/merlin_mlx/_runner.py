@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Self, cast
 from zipfile import BadZipFile, ZipFile
 
 import numpy as np
+from medmlx_core.declarations import InputOption
 from medmlx_core.errors import AssetNotReadyError, InvalidInputError, ModelExecutionError
 from medmlx_core.files import input_file, output_targets
 from medmlx_core.outputs import RunResult as _RunResult
@@ -22,6 +23,8 @@ if TYPE_CHECKING:
     from merlin_mlx.encoder import Encoding, ImageEncoder
 
 type RunResult = _RunResult[dict[str, object]]
+
+CT_INPUTS: list[InputOption] = [{"images": {"input_path": {"modality": "CT", "units": "HU"}}}]
 
 # Each bundle's configuration comes first.
 IMAGE_FILES = ("config.json", "model.safetensors", "classifier.safetensors")
@@ -106,12 +109,8 @@ def checkpoint(
 
 def load(model_id: str, folder: Path, classes: int, *, reuse: bool) -> ImageEncoder:
     """Load the bundle and refuse one whose classifier belongs to the other model."""
-    from medmlx_core.runtime import import_mlx
-
     from merlin_mlx import load_encoder
-    from merlin_mlx._runtime import apply_cache_limit
 
-    apply_cache_limit(import_mlx())
     try:
         found = read_profile(folder).classes
         if found != classes:
@@ -143,15 +142,12 @@ def check_output(
             raise InvalidInputError(f"Output would replace a linked weights file: {target}")
 
 
-def encode(encoder: ImageEncoder, case: Case) -> Encoding:
+def encode(encoder: ImageEncoder, case: Case, *, include_spatial: bool) -> Encoding:
     from medmlx_core.runtime import import_mlx
 
-    from merlin_mlx._runtime import apply_cache_limit
-
     mx = import_mlx()
-    apply_cache_limit(mx)
     try:
-        return encoder.encode(mx.array(case.data))
+        return encoder.encode(mx.array(case.data), include_spatial=include_spatial)
     except (ValueError, RuntimeError) as error:
         raise ModelExecutionError(f"Merlin encoding failed: {error}") from error
 

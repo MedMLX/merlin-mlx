@@ -90,6 +90,15 @@ def compare(reference: torch.nn.Module, bundle: Path, image: torch.Tensor) -> No
         )
     assert baseline.pooled.shape == (1, image.shape[0], 2048)
     assert_features(baseline, (wanted, *spatial, probabilities))
+    compact = native.encode(mx.array(image.numpy()), include_spatial=False)
+    assert compact.spatial == ()
+    for actual, expected in (
+        (compact.pooled, baseline.pooled), (compact.probabilities, baseline.probabilities),
+        (native.grid(mx.array(image.numpy())), baseline.spatial[-1]),
+    ):
+        np.testing.assert_array_equal(
+            np.asarray(actual, dtype=np.float32), np.asarray(expected, dtype=np.float32)
+        )
     edited = native.encode(
         mx.array(image.numpy()),
         intervention=lambda site, value: mx.zeros_like(value) if site == "layer4" else value,

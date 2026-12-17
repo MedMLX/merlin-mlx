@@ -37,7 +37,7 @@ keywords = [
   "ct",
 ]
 dependencies = [
-  "medmlx-core[nifti]>=0.3.7,<0.4",
+  "medmlx-core[nifti]>=0.3.8,<0.4",
   "nibabel>=5.4.2,<6",
   "mlx>=0.32.5,<0.33; platform_system == 'Darwin' and platform_machine == 'arm64'",
   "numpy>=2.0,<3",

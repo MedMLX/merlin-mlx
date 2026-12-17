@@ -11,6 +11,7 @@ from medmlx_core.files import publish
 from medmlx_core.outputs import artifact
 
 from merlin_mlx._runner import (
+    CT_INPUTS,
     Case,
     RunResult,
     Session,
@@ -41,6 +42,7 @@ MODEL: ModelDeclaration = {
         "Probabilities that six chronic diseases are diagnosed within five years "
         "of an abdominal CT."
     ),
+    "input_requirements": CT_INPUTS,
     "example_arguments": {
         "input_path": "ct.nii.gz",
         "metadata_path": "ct.json",
@@ -111,7 +113,8 @@ def load_model(*, weights_path: str | None = None) -> FiveYearModel:
 
 
 def _predict(case: Case, folder: Path, encoder: ImageEncoder) -> RunResult:
-    probabilities = np.asarray(encode(encoder, case).probabilities, dtype=np.float32)
+    result = encode(encoder, case, include_spatial=False)
+    probabilities = np.asarray(result.probabilities, dtype=np.float32)
     target = case.targets["predictions"]
     report = base_metadata(MODEL_ID, case, folder) | {
         "horizon_years": 5,
