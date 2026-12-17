@@ -211,3 +211,34 @@ def test_released_report_bundle_matches_upstream_on_ct(tmp_path: Path) -> None:
     text, tokens = _upstream(reference.eval(), torch.tensor(volume), "liver")
     assert list(mine.tokens) == tokens[: len(mine.tokens)]
     assert mine.text == text.split(SECTION_END)[0]
+
+
+def test_eight_bit_report_matches_between_run_and_cohort(
+    tmp_path: Path, seeded_report: tuple[torch.nn.Module, DecoderProfile]
+) -> None:
+    """quantize="8bit" packs every decoder projection on both paths, which then agree."""
+    reference, profile = seeded_report
+    source, bundle = tmp_path / "seeded.pt", tmp_path / "report"
+    torch.save(reference.state_dict(), source)
+    tokenizer = tmp_path / "tokenizer.json"
+    write_report_tokenizer(tokenizer)
+    convert_report(source, tokenizer, bundle, profile, "float16", Profile((1, 1, 1, 1)))
+    volume = np.random.default_rng(7).standard_normal((1, 1, 64, 64, 64)).astype(np.float32)
+    prepared = tmp_path / "volume.npy"
+    np.save(prepared, volume)
+    assert len(load_report_generator(bundle, quantize="8bit").quantized_weights) == 7 * 4
+
+    result = report.run(
+        input_path=str(prepared),
+        organ_systems=ORGANS,
+        weights_path=str(bundle),
+        output_dir=str(tmp_path / "a"),
+        quantize="8bit",
+    )
+    validate_outputs(result)
+    assert result["details"]["quantize"] == "8bit"
+    with report.load_model(weights_path=str(bundle), quantize="8bit") as model:
+        again = model.run(
+            input_path=str(prepared), organ_systems=ORGANS, output_dir=str(tmp_path / "b")
+        )
+    assert again["details"]["reports"] == result["details"]["reports"]

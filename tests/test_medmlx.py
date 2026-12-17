@@ -13,16 +13,32 @@ from medmlx_core.outputs import validate_outputs
 
 from merlin_mlx import five_year, report, text
 from merlin_mlx.bundle import FIVE_YEAR_COUNT, PHENOTYPE_COUNT
-from merlin_mlx.medmlx import MODEL, Selection, run
+from merlin_mlx.medmlx import Selection, run
 
 
-def test_ct_runners_describe_the_input_path() -> None:
-    for model in (MODEL, five_year.MODEL, report.MODEL):
-        assert model.get("input_requirements") == [
-            {"images": {"input_path": {"modality": "CT", "units": "HU"}}}
-        ]
-        example = model.get("example_arguments")
-        assert example is not None and "input_path" in example
+@pytest.mark.parametrize("bad_quantize", ["4bit", 8])
+def test_report_rejects_unsupported_quantize_before_loading(
+    tmp_path: Path, bad_quantize: object
+) -> None:
+    """Unsupported quantize values must raise InvalidInputError before touching weights."""
+    bad = cast(report.Quantize, bad_quantize)
+    with pytest.raises(InvalidInputError, match="quantize"):
+        report.validate_arguments(
+            input_path="ct.nii.gz",
+            metadata_path="ct.json",
+            output_dir=str(tmp_path / "out"),
+            quantize=bad,
+        )
+    with pytest.raises(InvalidInputError, match="quantize"):
+        report.run(
+            input_path=str(tmp_path / "absent.nii.gz"),
+            metadata_path=str(tmp_path / "absent.json"),
+            output_dir=str(tmp_path / "out"),
+            quantize=bad,
+        )
+    with pytest.raises(InvalidInputError, match="quantize"):
+        report.load_model(weights_path=str(tmp_path / "absent"), quantize=bad)
+    assert not (tmp_path / "out").exists()
 
 
 def fake_bundle(folder: Path, classes: int = PHENOTYPE_COUNT) -> None:

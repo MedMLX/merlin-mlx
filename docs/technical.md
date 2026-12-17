@@ -572,6 +572,21 @@ limit of 65,504. The FP16 decoder wrote "gastrointestinal tract: no evidence of
 bowel obstruction." for the `HCC_016` bowel section, where upstream wrote "bowel:
 normal." and its two highest-scoring first tokens differed by 0.16.
 
+`run()` encodes the CT and frees the image backbone before it loads the decoder, and
+`load_model()` keeps an unpacked backbone beside the decoder. On `HCC_063` (M5 Max,
+MLX 0.32.5) the FP16 peaks were 14.3 GB for `run()` and 15.2 GB with `load_model()`,
+against 15.2 and 15.7 GB with a resident backbone, packed for `load_model()`. All 13
+sections were unchanged.
+
+`quantize="8bit"` rounds each decoder layer's projection weights to 8-bit affine
+integers in groups of 64 with `mx.quantize` while the bundle loads, one layer at a
+time; the embedding, norms and FP32 output projection keep their precision. On
+`HCC_063`, 12 of 13 sections matched the FP16 decoder token for token, and the
+musculoskeletal section read "bones: no suspicious osseous lesions identified."
+Peak MLX memory was 8.4 GB for `run()` and 9.2 GB with `load_model()`. Uncalibrated
+4-bit weights turned all 13 sections into German or unrelated text and are not
+offered.
+
 ## Reproduce the showcase
 
 The projections use [TotalSegmentator v2.0.1](https://doi.org/10.5281/zenodo.10047263)

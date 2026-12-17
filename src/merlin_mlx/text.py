@@ -22,6 +22,7 @@ from merlin_mlx._runner import (
     asset_error,
     check_output,
     checkpoint,
+    clear_mlx_cache,
     published_path,
     shortest,
     write_arrays,
@@ -136,7 +137,12 @@ def run(
     texts, (source, pooled), targets = _prepare(text, features_path, output_dir, overwrite)
     folder = checkpoint(MODEL_ID, weights_path, TEXT_FILES)
     check_output(targets, folder, TEXT_FILES)
-    return _embed(texts, source, pooled, targets, folder, _load(folder))
+    encoder: TextEncoder | None = _load(folder)
+    try:
+        return _embed(texts, source, pooled, targets, folder, encoder)
+    finally:
+        encoder = None
+        clear_mlx_cache()
 
 
 def _prepare(

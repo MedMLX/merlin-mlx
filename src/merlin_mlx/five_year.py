@@ -18,6 +18,7 @@ from merlin_mlx._runner import (
     base_metadata,
     check_output,
     checkpoint,
+    clear_mlx_cache,
     encode,
     load,
     read_case,
@@ -80,7 +81,12 @@ def run(
     case = read_case(input_path, metadata_path, output_dir, overwrite, OUTPUT_NAMES)
     folder = checkpoint(MODEL_ID, weights_path)
     check_output(case.targets, folder)
-    return _predict(case, folder, load(MODEL_ID, folder, FIVE_YEAR_COUNT, reuse=False))
+    encoder: ImageEncoder | None = load(MODEL_ID, folder, FIVE_YEAR_COUNT, reuse=False)
+    try:
+        return _predict(case, folder, encoder)
+    finally:
+        encoder = None
+        clear_mlx_cache()
 
 
 class FiveYearModel(Session["ImageEncoder"]):

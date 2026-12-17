@@ -223,9 +223,12 @@ class Session[Encoder]:
         self.close()
 
     def close(self) -> None:
-        """Release the shared encoder. Repeated calls are safe."""
+        """Release the shared encoder and any cleared MLX buffers. Repeated calls are safe."""
+        had_encoder = self._encoder is not None
         self._encoder = None
         self._closed = True
+        if had_encoder:
+            clear_mlx_cache()
 
     def _prepare(self, targets: Mapping[str, Path]) -> tuple[Path, Encoder]:
         """Return the fixed weights folder and the encoder, loading it on first use."""
@@ -240,6 +243,13 @@ class Session[Encoder]:
         if self._encoder is None:
             self._encoder = self._load(self._checkpoint)
         return self._checkpoint, self._encoder
+
+
+def clear_mlx_cache() -> None:
+    """Return freed MLX allocator buffers to the system after a run or session."""
+    from medmlx_core.runtime import import_mlx
+
+    import_mlx().clear_cache()
 
 
 def _read_tensor(source: Path) -> NDArray[np.float32]:

@@ -21,6 +21,7 @@ from merlin_mlx._runner import (
     base_metadata,
     check_output,
     checkpoint,
+    clear_mlx_cache,
     encode,
     load,
     published_path,
@@ -108,8 +109,12 @@ def run(
     case = _case(input_path, metadata_path, output_dir, overwrite, output_selection)
     folder = checkpoint(MODEL_ID, weights_path)
     check_output(case.targets, folder)
-    encoder = load(MODEL_ID, folder, PHENOTYPE_COUNT, reuse=False)
-    return _extract(case, output_selection, folder, encoder)
+    encoder: ImageEncoder | None = load(MODEL_ID, folder, PHENOTYPE_COUNT, reuse=False)
+    try:
+        return _extract(case, output_selection, folder, encoder)
+    finally:
+        encoder = None
+        clear_mlx_cache()
 
 
 class MerlinModel(Session["ImageEncoder"]):
