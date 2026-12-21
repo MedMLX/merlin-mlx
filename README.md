@@ -16,7 +16,7 @@ Extract a 2,048-value feature vector, four spatial feature grids and 1,692 pheno
 
 <sub>Coronal maximum projections of a CT (left) and Merlin feature channels 89 and 47 (center and right). [TotalSegmentator](https://doi.org/10.5281/zenodo.10047263) case s1366, Jakob Wasserthal, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).</sub>
 
-[Model guide](https://medmlx.org/models/merlin-mlx/) · [Weights](https://huggingface.co/MedMLX/merlin) · [Original model](https://github.com/StanfordMIMI/Merlin)
+[Model guide](https://medmlx.org/models/merlin-mlx/) · [Get started with MedMLX](https://medmlx.org/get-started/) · [Weights](https://huggingface.co/MedMLX/merlin) · [Original model](https://github.com/StanfordMIMI/Merlin)
 
 </div>
 
