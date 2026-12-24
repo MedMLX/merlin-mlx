@@ -1,5 +1,17 @@
 # Release notes
 
+## 0.2.2
+
+Adds 8-bit report generation, which cuts peak memory from 15.2 GB to 8.4 GB on an abdominal CT.
+
+### Highlights
+- **Reports in 8.4 GB.** Pass `quantize="8bit"` to `merlin-report`. A section can be worded differently from the default.
+- **Lower default peak.** One-shot reports peak at 14.3 GB instead of 15.2 GB with unchanged text.
+- **Python 3.14 support.** Installs on Python 3.13 and 3.14.
+
+### Fixes
+- **Problems reported before loading.** Invalid CT metadata and text inputs are caught before the models load.
+
 ## 0.2.1
 
 Merlin now stops when it cannot read a complete CT batch or produce valid scores.

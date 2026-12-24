@@ -39,7 +39,7 @@ A single scan with the `merlin` or `merlin-five-year` `run()` peaked at 1.5 GB.
 ```bash
 uv venv --python 3.13
 source .venv/bin/activate
-uv pip install "merlin-mlx>=0.2.1"
+uv pip install "merlin-mlx>=0.2.2"
 ```
 
 ## Run

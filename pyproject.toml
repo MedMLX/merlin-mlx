@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "merlin-mlx"
-version = "0.2.1"
+version = "0.2.2"
 description = "Extract 3D CT features with Merlin in native MLX on Apple Silicon"
 readme = "README.md"
 requires-python = ">=3.13,<3.15"
@@ -50,7 +50,7 @@ convert = ["torch==2.9.1", "safetensors==0.8.0"]
 
 [project.urls]
 Homepage = "https://medmlx.org/models/merlin-mlx/"
-Documentation = "https://github.com/MedMLX/merlin-mlx/blob/v0.2.1/README.md"
+Documentation = "https://github.com/MedMLX/merlin-mlx/blob/v0.2.2/README.md"
 Repository = "https://github.com/MedMLX/merlin-mlx"
 Issues = "https://github.com/MedMLX/merlin-mlx/issues"
 MedMLX = "https://github.com/MedMLX/medmlx"
