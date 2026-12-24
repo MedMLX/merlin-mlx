@@ -1,69 +1,98 @@
-# Merlin technical record
+# Technical notes
+
+These notes cover the pinned upstream reference, the input and tensor
+contracts, and the parity and memory measurements against upstream PyTorch.
+The [README](../README.md) covers usage. Commands to reproduce start at
+[Reproduce](#reproduce).
 
 ## Reference and contracts
 
-The reference is StanfordMIMI/Merlin commit
-`e1552df771367aa2589ec7dcfd3151dc91f8ce74`. Its
-[MONAI sequence](https://github.com/StanfordMIMI/Merlin/blob/e1552df771367aa2589ec7dcfd3151dc91f8ce74/merlin/data/monai_transforms.py)
-and [I3ResNet forward](https://github.com/StanfordMIMI/Merlin/blob/e1552df771367aa2589ec7dcfd3151dc91f8ce74/merlin/models/i3res.py)
-govern this image-only path. The source is MIT; its notice is retained in
-`UPSTREAM_LICENSE`. The released checkpoint is
-`i3_resnet_clinical_longformer_best_clip_04-02-2024_23-21-36_epoch_99.pt`,
-from `stanfordmimi/Merlin` revision
-`66dd07585de79e4d8d70d67806da88f3ccaa5a0c`. The five-year model uses
-`resnet_clinical_longformer_five_year_disease_prediction.pt` from the same
-revision. The publisher model card identifies MIT.
-No weights or images are distributed with this package.
+### Upstream reference
 
-The oracle loads the unchanged `inflate.py` and `i3res.py`, creates torchvision's
-ResNet152 with stage depths `(3,8,36,3)`, and strictly loads every
-`encode_image.i3_resnet.*` tensor from the released state dictionary. This avoids
-the factory's unrelated text-tower and ImageNet downloads. It executes
-`PhenotypeCls=True` in evaluation mode and captures the `ImageEmbedding=True`
-features from the same global average pool. Native conversion writes 775 FP32
-convolution and frozen BatchNorm tensors to `model.safetensors`, transposing
-convolution weights from OIDHW to ODHWI. It writes the classifier to
-`classifier.safetensors` as a dense `(classes,2048)` layer and omits the
-contrastive head. Safe loading uses
-`weights_only=True`, CPU placement and memory mapping. The configuration records
-format, depths, classifier outputs, dtype, input layout and source filename,
-without artifact hashes.
+- **Source:** StanfordMIMI/Merlin commit
+  `e1552df771367aa2589ec7dcfd3151dc91f8ce74`. Its
+  [MONAI sequence](https://github.com/StanfordMIMI/Merlin/blob/e1552df771367aa2589ec7dcfd3151dc91f8ce74/merlin/data/monai_transforms.py)
+  and [I3ResNet forward](https://github.com/StanfordMIMI/Merlin/blob/e1552df771367aa2589ec7dcfd3151dc91f8ce74/merlin/models/i3res.py)
+  govern this image-only path. The source is MIT; its notice is retained in
+  `UPSTREAM_LICENSE`.
+- **Image-text checkpoint:**
+  `i3_resnet_clinical_longformer_best_clip_04-02-2024_23-21-36_epoch_99.pt`
+  from `stanfordmimi/Merlin` revision
+  `66dd07585de79e4d8d70d67806da88f3ccaa5a0c`.
+- **Five-year checkpoint:**
+  `resnet_clinical_longformer_five_year_disease_prediction.pt` from the same
+  revision.
+- **Licenses:** the publisher model card identifies MIT. No weights or images
+  are distributed with this package.
+
+### Conversion
+
+- **Oracle:** loads the unchanged `inflate.py` and `i3res.py`, creates
+  torchvision's ResNet152 with stage depths `(3,8,36,3)` and strictly loads
+  every `encode_image.i3_resnet.*` tensor from the released state dictionary.
+  This avoids the factory's unrelated text-tower and ImageNet downloads. It
+  executes `PhenotypeCls=True` in evaluation mode and captures the
+  `ImageEmbedding=True` features from the same global average pool.
+- **Backbone:** native conversion writes 775 FP32 convolution and frozen
+  BatchNorm tensors to `model.safetensors`, transposing convolution weights
+  from OIDHW to ODHWI.
+- **Classifier:** written to `classifier.safetensors` as a dense
+  `(classes,2048)` layer. The contrastive head is omitted.
+- **Loading:** `weights_only=True`, CPU placement and memory mapping. The
+  configuration records format, depths, classifier outputs, dtype, input
+  layout and source filename, without artifact hashes.
+
+### Five-year model
 
 The five-year checkpoint is a bare image-tower state dictionary. Upstream loads
 it strictly into `encode_image.i3_resnet` with `FiveYearPred=True`, and the
 converter accepts it in that form. Its 775 backbone tensors all differ from the
 image-text checkpoint, so it is a separate bundle. Its contrastive head is
-identical and omitted. The six outputs follow the disease order in upstream
+identical and omitted. Each runner refuses a bundle whose classifier belongs to
+the other model. The six outputs follow the disease order in upstream
 [`documentation/demo.py`](https://github.com/StanfordMIMI/Merlin/blob/e1552df771367aa2589ec7dcfd3151dc91f8ce74/documentation/demo.py):
 cardiovascular disease, ischemic heart disease, hypertension, diabetes mellitus,
-chronic kidney disease and osteoporosis. Each runner refuses a bundle whose
-classifier belongs to the other model.
+chronic kidney disease and osteoporosis.
 
-CT preparation loads NIfTI intensities including slope/intercept, establishes
-orientation from the coded affine, reorients to RAS, resamples with MONAI
-`Spacingd(pixdim=(1.5,1.5,3), mode="bilinear")`, clips/maps HU `[-1000,1000]` to
-`[0,1]`, symmetrically pads with zero and center-crops to `(224,224,160)`. The
-resampler retains its upstream defaults: border extrapolation, `align_corners=False`,
-float64 resampling computation and float32 output. Padding occurs after scaling.
-The tensor is `(B,1,H,W,D)`; the encoder permutes it to `(B,D,H,W,1)` and repeats
-channels three times. No L2 normalization, projection or text head is applied.
-Pooled features are the final spatial mean with shape `(1,B,2048)`.
-The four post-ReLU grids are `(B,D,H,W,C)`. Phenotype probabilities are the
-sigmoid of the classifier applied to the pooled features, shape `(B,1692)`, in the
-row order of upstream
-[`documentation/phenotypes.csv`](https://github.com/StanfordMIMI/Merlin/blob/e1552df771367aa2589ec7dcfd3151dc91f8ce74/documentation/phenotypes.csv).
-The package ships that table unchanged. Five-year probabilities are the same
-sigmoid over the six-output classifier, shape `(B,6)`.
+### CT preparation and outputs
 
-A sidecar must establish CT and HU from acquisition/dataset metadata. Unknown
-NIfTI spatial units need an explicit millimeter declaration. Conflicting units,
-uncoded or conflicting geometry, shear, singular affines, nonfinite intensities
-and non-3D inputs are refused. Prepared arrays preserve the original tensor API.
-Direct NIfTI runs put geometry, version information and the transform sequence
-in `features.json`. They retain only the CT, intensity and spatial unit fields
-from the source metadata. The standalone preparation command records the source
-name and full metadata in the sidecar associated with the prepared array.
-An arbitrary `.npy` carries no preparation provenance.
+1. Load NIfTI intensities including slope/intercept, establish orientation
+   from the coded affine and reorient to RAS.
+2. Resample with MONAI `Spacingd(pixdim=(1.5,1.5,3), mode="bilinear")`. The
+   resampler keeps its upstream defaults: border extrapolation,
+   `align_corners=False`, float64 computation and float32 output.
+3. Clip HU to `[-1000,1000]` and map to `[0,1]`.
+4. Pad symmetrically with zero and center-crop to `(224,224,160)`. Padding
+   occurs after scaling.
+
+Shapes and outputs:
+
+- **Input tensor:** `(B,1,H,W,D)`. The encoder permutes it to `(B,D,H,W,1)` and
+  repeats channels three times. No L2 normalization, projection or text head
+  is applied.
+- **Pooled features:** final spatial mean, shape `(1,B,2048)`.
+- **Stage grids:** the four post-ReLU grids are `(B,D,H,W,C)`.
+- **Phenotype probabilities:** sigmoid of the classifier applied to the pooled
+  features, shape `(B,1692)`, in the row order of upstream
+  [`documentation/phenotypes.csv`](https://github.com/StanfordMIMI/Merlin/blob/e1552df771367aa2589ec7dcfd3151dc91f8ce74/documentation/phenotypes.csv).
+  The package ships that table unchanged.
+- **Five-year probabilities:** the same sigmoid over the six-output
+  classifier, shape `(B,6)`.
+
+### Input validation and provenance
+
+- **Required metadata:** a sidecar must establish CT and HU from
+  acquisition or dataset metadata. Unknown NIfTI spatial units need an explicit
+  millimeter declaration.
+- **Refused inputs:** conflicting units, uncoded or conflicting geometry, shear,
+  singular affines, nonfinite intensities and non-3D inputs.
+- **Direct NIfTI runs:** `features.json` holds geometry, version information
+  and the transform sequence, plus only the CT, intensity and spatial unit
+  fields from the source metadata.
+- **Standalone preparation:** the sidecar of the prepared array records the
+  source name and full metadata. An arbitrary `.npy` carries no preparation
+  provenance.
+- **Prepared arrays:** preserve the original tensor API.
 
 ### Tensor API
 
@@ -71,7 +100,7 @@ Use `load_encoder(bundle)` to reuse a converted bundle with MLX arrays.
 `encoder.encode(volume)` accepts finite float32 `(B,1,H,W,D)` input. Its optional
 `intervention` callback receives a stage name (`layer1` through `layer4`) and
 the corresponding array. Each replacement must preserve shape and dtype.
-For 224×224×160 input the spatial grids have the following sizes.
+For 224×224×160 input the stage grids have these sizes.
 
 | Key | Depth | Height | Width | Channels |
 | --- | ---: | ---: | ---: | ---: |
@@ -84,10 +113,10 @@ The file API computes the same encoder stages for both output selections.
 `pooled` skips serialization of the four grids. The cohort loader checks the
 bundle identity before each case and releases its encoder on close.
 
-
 ## Real CT inputs and preparation comparison
 
-Checks on 2026-11-13 used Jakob Wasserthal's
+Preparation matches the upstream tensor exactly on all five test inputs. The
+inputs come from Jakob Wasserthal's
 [TotalSegmentator v2.0.1 subset](https://doi.org/10.5281/zenodo.10047263), licensed
 CC BY 4.0. The publisher's `meta.csv` identifies CT studies. The distributed
 volumes are already resampled to 1.5 mm isotropic spacing; their NIfTI unit field
@@ -106,22 +135,23 @@ subjects. NiBabel's maintained reorientation and slicing operations preserve the
 corresponding affine. These cases exercise axis flips, anisotropic resampling,
 spatial padding and center cropping.
 
-Reference execution used Python 3.11 and the upstream lock dependency versions:
-Torch 2.1.2, torchvision 0.16.2,
-MONAI 1.3.0, NiBabel 5.3.2 and NumPy 1.26.4. Its unchanged preprocessing ran on
-the GB10 CPU with eight Torch threads. Candidate preparation used Python 3.13,
-Torch 2.9.1, MONAI 1.6.1, NiBabel 5.4.2 and NumPy 2.3.5 on the Mac CPU. All five
-prepared arrays matched exactly: maximum absolute error and normalized L2 error
-were both zero. The lossless LPS derivative also matched the original RAS tensor
-exactly. Preparation from an independently installed wheel matched the reference.
-The CUDA reference environment below prepared all six network inputs identically
-to the original CPU capture, with bitwise equality before either network ran.
+| | Python | Torch | MONAI | NiBabel | NumPy | Device |
+| --- | --- | --- | --- | --- | --- | --- |
+| Reference (upstream lock, unchanged preprocessing) | 3.11 | 2.1.2 (torchvision 0.16.2) | 1.3.0 | 5.3.2 | 1.26.4 | GB10 CPU, eight Torch threads |
+| Candidate | 3.13 | 2.9.1 | 1.6.1 | 5.4.2 | 2.3.5 | Mac CPU |
+
+All five prepared arrays match exactly: maximum absolute error and normalized
+L2 error are both zero. The lossless LPS derivative also matches the original
+RAS tensor exactly, and preparation from an independently installed wheel
+matches the reference. The CUDA reference environment below prepared all six
+network inputs identically to the original CPU capture, with bitwise equality
+before either network ran.
 
 ## Numerical acceptance criteria
 
-Criteria were recorded before real-input output comparison and retain the
-existing encoder test's tolerances. Shapes and layouts must agree, dtype must be
-float32, and every feature must be finite.
+Shapes and layouts must agree, dtype must be float32, and every feature must be
+finite. The tolerances were set before the real-input comparison and match the
+encoder test.
 
 - Preprocessing: `rtol=0`, `atol=2e-6`, normalized L2 error at most `1e-6`.
 - Pooled output and classifier probabilities: elementwise `rtol=2e-4`, `atol=2e-5`.
@@ -131,26 +161,33 @@ float32, and every feature must be finite.
   drift at the FP32 scale of that grid; the complete-grid bound prevents a
   permissive coordinate tolerance from accepting broad drift.
 
-The real-input matrix contains the three canonical `(1,1,224,224,160)` inputs,
-`(2,1,224,224,160)` combining s0310/s0250, a `(1,1,64,64,32)` central crop of s0310,
-and a `(1,1,48,64,40)` central crop of s0250. Reduced shapes preserve the earlier
-documented tensor-interface cases using real CT values. Other positive shapes
-remain accepted by the tensor API, with qualification limited to the checked
-matrix. Batch sizes beyond two have not been qualified here.
+The real-input matrix:
+
+- three canonical `(1,1,224,224,160)` inputs (s0310, s1366, s0250);
+- `batch2`: `(2,1,224,224,160)` combining s0310 and s0250;
+- `crop64`: `(1,1,64,64,32)` central crop of s0310;
+- `crop48`: `(1,1,48,64,40)` central crop of s0250.
+
+Other positive shapes remain accepted by the tensor API, with qualification
+limited to this matrix. Batch sizes beyond two have not been qualified.
 
 ## Reproduce
 
 Use a development checkout for the oracle harness; tools and tests are excluded
-from distributions. Obtain the pinned upstream source and the licensed subset,
-then extract only `s0310/ct.nii.gz`, `s1366/ct.nii.gz`, `s0250/ct.nii.gz` and the
-publisher's `meta.csv` into `work/data`. Use the released checkpoint above.
-For the text tests, download `tokenizer.json` from `allenai/longformer-base-4096`
-into `work/longformer-base-4096` and the tokenizer files of
-`yikuan8/Clinical-Longformer` into `work/Clinical-Longformer`, at the revisions
-above.
-For the report tests, download `resnet_gpt2_best_stanford_report_generation_average_mtl.pt`
-into `models/` and RadLLaMA-7b's `tokenizer.model`, `config.json` and
-`generation_config.json` into `work/RadLLaMA-7b`, at the revisions above.
+from distributions. Inputs to fetch first:
+
+- **Image tests:** the pinned upstream source and the licensed subset. Extract
+  only `s0310/ct.nii.gz`, `s1366/ct.nii.gz`, `s0250/ct.nii.gz` and the
+  publisher's `meta.csv` into `work/data`. Use the released checkpoint above.
+- **Text tests:** `tokenizer.json` from `allenai/longformer-base-4096` into
+  `work/longformer-base-4096`, and the tokenizer files of
+  `yikuan8/Clinical-Longformer` into `work/Clinical-Longformer`, at the
+  revisions above.
+- **Report tests:** `resnet_gpt2_best_stanford_report_generation_average_mtl.pt`
+  into `models/`, and RadLLaMA-7b's `tokenizer.model`, `config.json` and
+  `generation_config.json` into `work/RadLLaMA-7b`, at the revisions above.
+
+CPU reference (Python 3.11, upstream lock versions):
 
 ```sh
 uv venv --python 3.11 work/oracle
@@ -162,11 +199,10 @@ work/oracle/bin/python tools/qualify.py reference \
   --data work/data --output work/reference --threads 8
 ```
 
-For the qualified CUDA comparison, use the port's pinned Torch 2.9.1 and
-torchvision 0.24.1 versions. PyTorch's official CUDA 13.0 index supplies Python 3.13
-Linux aarch64 wheels for both packages. The original CPU baseline above stays intact.
-The [official version instructions](https://pytorch.org/get-started/previous-versions/)
-give the matching pair:
+CUDA reference, the qualified comparison. It uses the port's pinned Torch 2.9.1
+and torchvision 0.24.1. PyTorch's official CUDA 13.0 index supplies Python 3.13
+Linux aarch64 wheels for both (see the
+[official version instructions](https://pytorch.org/get-started/previous-versions/)):
 
 ```sh
 uv venv --python 3.13 work/cuda-oracle
@@ -182,9 +218,9 @@ NVIDIA_TF32_OVERRIDE=0 work/cuda-oracle/bin/python tools/qualify.py reference --
 This request disables TF32 and fails when CUDA is unavailable. Network execution
 stays on the requested device; preprocessing and output capture use the CPU.
 
-On Apple Silicon, install the candidate as in the README. For a developer comparison
-with an independently converted bundle, install the pinned tools and compare all
-five outputs of each case.
+Apple Silicon comparison: install the candidate as in the README, then install
+the pinned tools, convert the bundles independently and compare all five outputs
+of each case.
 
 ```sh
 uv pip install --python .venv/bin/python --group dev
@@ -217,22 +253,26 @@ uv build
 To test a candidate wheel, install it with `medmlx[mcp]` in a fresh Python 3.13
 environment. The wheel declares its `medmlx-core` dependency.
 
-## Released-weight Metal comparison
+## Image encoder parity against CUDA
 
-Apple M5 Max, 128 GiB unified memory, macOS 27.2, MLX 0.32.5 and NumPy 2.3.5.
-The qualified reference ran the unchanged pinned upstream source on NVIDIA GB10
-using Python 3.13, Torch 2.9.1+cu130, torchvision 0.24.1, CUDA 13.0 and cuDNN 9.13.
-Both cuDNN and matmul TF32 were disabled. Actual convolution and all six reference
-network calls executed on `cuda:0` in FP32. The wheel advertises architectures
-through compute 12.0 and warns about GB10's 12.1 capability; the full captures
-completed on the requested CUDA device. The upstream
+The MLX encoder meets the acceptance criteria on all 30 comparisons (six pooled
+outputs and 24 spatial grids). The qualification covers the CUDA runtime below,
+not every upstream backend or dependency version.
+
+| | Candidate | Reference |
+| --- | --- | --- |
+| Hardware | Apple M5 Max, 128 GiB | NVIDIA GB10 |
+| Software | macOS 27.2, MLX 0.32.5, NumPy 2.3.5 | Python 3.13, Torch 2.9.1+cu130, torchvision 0.24.1, CUDA 13.0, cuDNN 9.13 |
+| Precision | MLX FP32 | FP32; cuDNN and matmul TF32 disabled |
+
+The reference ran the unchanged pinned upstream source. Convolution and all six
+network calls executed on `cuda:0`. The wheel advertises architectures through
+compute 12.0 and warns about GB10's 12.1 capability; the full captures completed
+on the requested CUDA device. The upstream
 [image-embedding demo](https://github.com/StanfordMIMI/Merlin/blob/e1552df771367aa2589ec7dcfd3151dc91f8ce74/documentation/inference.md)
-uses CUDA. This qualification covers the measured CUDA runtime, rather than
-asserting agreement across every upstream backend or dependency version.
+also uses CUDA.
 
-All 30 comparisons pass the unchanged criteria: six pooled outputs and 24 spatial
-grids. Shapes, array names and layouts agree; all features are finite float32.
-The table gives maximum absolute error / normalized L2 error. Pooled L2 is
+Each cell is maximum absolute error / normalized L2 error. Pooled L2 is
 diagnostic only.
 
 | Case | Pooled | Stage 0 | Stage 1 | Stage 2 | Stage 3 |
@@ -244,27 +284,27 @@ diagnostic only.
 | crop64 | 6.20e-06 / 1.34e-06 | 2.47e-06 / 4.72e-07 | 3.95e-06 / 7.68e-07 | 4.74e-06 / 1.38e-06 | 1.20e-05 / 1.79e-06 |
 | crop48 | 4.77e-06 / 1.19e-06 | 1.68e-06 / 4.05e-07 | 3.04e-06 / 7.88e-07 | 3.92e-06 / 1.42e-06 | 1.00e-05 / 1.69e-06 |
 
-### First-convolution correction
+### Stem convolution kernel
 
-The original standard-MLX first convolution failed against both CPU and CUDA
-references. A `(64,64,32)` real CT crop localized the initial rounding difference
-to that convolution, amplified by frozen BatchNorm. Applying both BatchNorm
-implementations to the same convolution output gave maximum absolute difference
-`4.77e-7` and normalized L2 `5.82e-8`.
+The fixed 3×7×7 stem uses a native Metal kernel with FP32 fused multiply-adds in
+channel, kernel-depth, kernel-height, kernel-width order. The standard
+`mx.conv3d` stem failed against both the CPU and CUDA references. On a
+`(64,64,32)` real CT crop the initial rounding difference sat in that
+convolution, amplified by frozen BatchNorm; both BatchNorm implementations
+applied to the same convolution output differ by at most `4.77e-7` (normalized
+L2 `5.82e-8`). Disabling MLX TF32 alone did not fix it.
 
-The fixed 3×7×7 stem now uses a native Metal kernel with FP32 fused multiply-adds
-in channel, kernel-depth, kernel-height, kernel-width order. On the diagnostic
-crop its raw convolution output equals the CUDA stem bit for bit. The installed
-encoder then passes all five outputs for every case above. All remaining
-convolutions retain standard `mx.conv3d`; no upstream MLX code is modified and no
-network operation executes on Torch, NumPy or the CPU. Disabling MLX TF32 alone
-did not fix the original result. Neither tolerances nor reference output values
-were changed to obtain the pass.
+- On that crop the kernel's raw convolution output equals the CUDA stem bit for
+  bit, and the installed encoder passes all five outputs for every case above.
+- All other convolutions use standard `mx.conv3d`. No upstream MLX code is
+  modified, and no network operation executes on Torch, NumPy or the CPU.
+- Tolerances and reference output values are unchanged.
 
-### Preserved CPU baseline
+### CPU FP32 comparison
 
-The original implementation's comparison against the upstream-lock Torch 2.1.2
-CPU FP32 execution is retained below. `P`/`F` applies the same criteria.
+CPU FP32 output parity is unqualified: against upstream-lock Torch 2.1.2 CPU FP32,
+five of six pooled comparisons pass and all 24 spatial grids fail. `P`/`F` marks pass or fail
+under the same criteria, with the original FP32 stem.
 
 | Case | Pooled | Stage 0 | Stage 1 | Stage 2 | Stage 3 |
 | --- | --- | --- | --- | --- | --- |
@@ -275,27 +315,27 @@ CPU FP32 execution is retained below. `P`/`F` applies the same criteria.
 | crop64 | 0.000135 / 2.75e-05 (F) | 9e-05 / 8.18e-06 (F) | 0.000203 / 2.29e-05 (F) | 0.000154 / 3.23e-05 (F) | 0.000348 / 3.96e-05 (F) |
 | crop48 | 7.58e-05 / 2.08e-05 (P) | 7.25e-05 / 6.86e-06 (F) | 0.000156 / 2.45e-05 (F) | 0.000157 / 3.13e-05 (F) | 0.000257 / 3.05e-05 (F) |
 
-Five of six pooled comparisons passed; all 24 spatial-grid comparisons failed.
-The corrected stem's full-matrix diagnostic subsequently passed all six pooled
-comparisons against that CPU capture, while all 24 spatial grids still failed.
-CPU FP32 output parity is therefore unqualified. The CUDA results above do not
-erase these backend differences.
+With the Metal stem kernel, all six pooled comparisons pass against that CPU
+capture and all 24 spatial grids still fail.
 
-A separate one-crop Torch 2.9.1 CPU float64 diagnostic located sensitivity to
-FP32 reduction order: the original native FP32 stage errors were `1.51e-6` through
-`5.13e-6` in normalized L2, compared with `8.00e-6` through `3.93e-5` for Torch
-2.1.2 CPU FP32. Float64 was used only to investigate arithmetic, never to replace
-the FP32 acceptance reference. The harness records both dtypes and supports
-`reference --precision float64 --cases crop64` for that diagnostic.
+A one-crop Torch 2.9.1 CPU float64 diagnostic shows the sensitivity to FP32
+reduction order. Normalized L2 stage errors were `1.51e-6` through `5.13e-6` for
+the native FP32 stem against float64, and `8.00e-6` through `3.93e-5` for Torch
+2.1.2 CPU FP32. Float64 serves only this diagnostic, never as the FP32 acceptance
+reference. The harness records both dtypes and supports
+`reference --precision float64 --cases crop64`.
 
-## Measured cost of the correction
+## Stem kernel cost
 
-A synchronized paired benchmark on the Mac above used six alternating rounds,
-three warm-up calls, a 0.2-second warm-up interval and a 0.2-second cooldown,
-with exclusive benchmark GPU locking and `MLX_ENABLE_TF32=0` for both variants.
-Each fresh process loaded an immutable installed wheel and the same s0310
-`(1,1,224,224,160)` array before timing `encoder.encode`; model loading and CT
-preparation were outside the measured call.
+The Metal stem kernel raises warm encode latency by 49.6% (paired ratio interval
+1.45–1.51 at 97% confidence) and lowers additional process footprint.
+
+- **Method:** synchronized paired benchmark on the M5 Max, six alternating
+  rounds, three warm-up calls, 0.2 s warm-up interval and 0.2 s cooldown,
+  exclusive GPU locking and `MLX_ENABLE_TF32=0` for both variants.
+- **Timed call:** `encoder.encode` on the s0310 `(1,1,224,224,160)` array in a
+  fresh process with an immutable installed wheel. Model loading and CT
+  preparation are outside it.
 
 | Metric | Standard MLX stem | Corrected stem |
 | --- | ---: | ---: |
@@ -303,80 +343,77 @@ preparation were outside the measured call.
 | First encode after setup | 232.102 ms | 315.753 ms |
 | Additional process peak footprint after setup | 5371.74 MB | 4502.17 MB |
 
-Warm latency increased by 49.6% (paired ratio interval 1.45–1.51 at 97%
-confidence). The footprint metric is the process-footprint increase after setup,
-not peak MLX allocation or total process memory. The benchmark exited with status
-1 for the latency regression. Correctness comes
-from the independent per-output qualification above, rather than a benchmark
-parity receipt.
+The footprint row is the process-footprint increase after setup, not peak MLX
+allocation or total process memory. Correctness comes from the per-output
+qualification above.
 
 ## Staged evaluation
 
-The encoder evaluates the stem and each bottleneck of the two largest stages
-before building the next, and the two deeper stages once each. A reusable
-encoder compiles the stem and every bottleneck separately in place of one
-compiled graph. The operations are unchanged, and the pooled vector and all
-four stage grids were bit-identical for both loading modes.
+Staged evaluation lowers peak MLX memory by 0.7 to 0.8 GB for a warm-encode cost
+of about 12 ms (table below). The encoder evaluates the stem and each bottleneck
+of the two largest stages before building the next, and the two deeper stages
+once each. A reusable encoder compiles the stem and every bottleneck separately
+instead of one graph. The pooled vector and all four stage grids are
+bit-identical for both loading modes.
 
-Measured on an Apple M5 Max with MLX 0.32.5 on one 224×224×160 volume prepared
-from a public abdominal CT. Each time is the best of three warm `encode` calls,
-and each peak is the MLX allocator peak after a reset before the call,
-including the resident weights.
+Measured on an M5 Max with MLX 0.32.5 on one 224×224×160 volume from a public
+abdominal CT. Each time is the best of three warm `encode` calls. Each peak is
+the MLX allocator peak after a reset before the call, including resident weights.
 
 | Encoder | Peak MLX before → after (GB) | Warm encode before → after (ms) |
 | :--- | ---: | ---: |
 | Runner (`prepare_for_reuse=False`) | 2.616 → 1.826 | 305 → 318 |
 | Reusable (`prepare_for_reuse=True`) | 3.460 → 2.724 | 263 → 275 |
 
-## Earlier prepared-tensor integration checks
+## Installed-wheel checks
 
-Wheels and source distributions for Merlin, MedMLX and its core were built and
-inspected: runtime source, metadata, README and required notices only; no tests,
-tools, agent instructions, images or weights. A fresh Python 3.13 environment
-installed all three wheels, with MCP/preparation/conversion extras and no editable
-imports. Imports resolved under that environment's site-packages. From outside
-the checkouts, CT preparation matched the upstream tensor exactly. Installed
-conversion produced the same 775 tensors as development conversion, with exact
-array equality.
+Wheels built for Merlin, MedMLX and its core hold runtime source, metadata, the
+README and required notices only: no tests, tools, agent instructions, images or
+weights. They were installed in a fresh Python 3.13 environment with the
+MCP, preparation and conversion extras and no editable imports.
 
-Real canonical CTs ran through supervised Python (s0310), CLI (s1366) and stdio
-MCP (s0250). Each path exercised discovery, description, readiness and output
-handling. `features.npz` held exactly pooled and four stage arrays, with expected
-float32 shapes/layouts; `features.json` equalled returned details, and returned
-paths were absolute. Unmanaged weight revisions were null. Python/MCP
-cancellation stopped running real-CT workers; CLI SIGINT after child-worker
-startup returned 130 without a traceback. Cancellation was exercised before
-completion, including worker startup, without claiming a specific network layer
-had executed. Cancelled jobs left no feature outputs. All 15 feature comparisons
-from these three installed interface runs pass the CUDA FP32 criteria above.
+- **Preparation:** from outside the checkouts, CT preparation matches the
+  upstream tensor exactly.
+- **Conversion:** installed conversion produces the same 775 tensors as
+  development conversion, with exact array equality.
+- **Interfaces:** real canonical CTs ran through supervised Python (s0310), CLI
+  (s1366) and stdio MCP (s0250), covering discovery, description, readiness and
+  output handling. All 15 feature comparisons pass the CUDA FP32 criteria above.
+- **Outputs:** `features.npz` holds exactly the pooled and four stage arrays
+  with the expected float32 shapes and layouts. `features.json` equals the
+  returned details, returned paths are absolute, and unmanaged weight revisions
+  are null.
+- **Cancellation:** Python and MCP cancellation stop running real-CT workers.
+  CLI SIGINT after child-worker startup returns 130 without a traceback.
+  Cancelled jobs leave no feature outputs.
 
-## Direct CT and cohort checks
+## Direct CT and cohort
 
-Using MLX 0.32.5 and medmlx-core 0.3.6 on an M5 Max, the direct NIfTI path
-matched the saved prepared-tensor path exactly for all five arrays on each of
-s0310, s1366 and s0250. The shared encoder uses packed weights and compiled
-blocks. Both paths met the CUDA FP32 criteria above. The table gives the
-largest errors across the three scans against the same reference captures.
+On an M5 Max with MLX 0.32.5 and medmlx-core 0.3.6, the direct NIfTI path
+matches the saved prepared-tensor path exactly for all five arrays on each of
+s0310, s1366 and s0250. Both paths meet the CUDA FP32 criteria above. The shared
+encoder (cohort path) uses packed weights and compiled blocks. The table gives
+the largest errors across the three scans against the same reference captures.
 
 | Path | Pooled max absolute error | Grid max absolute error | Grid max relative L2 | Peak MLX memory |
 | :--- | ---: | ---: | ---: | ---: |
 | Single CT | 1.073 × 10⁻⁶ | 2.265 × 10⁻⁵ | 2.006 × 10⁻⁶ | 1.47 GB |
 | Shared encoder | 1.311 × 10⁻⁶ | 3.433 × 10⁻⁵ | 2.345 × 10⁻⁶ | 1.89 GB |
 
-The peak is the largest MLX allocation reported by `mx.get_peak_memory()`
-after resetting the counter before each file-based call, in decimal GB.
-It includes resident encoder weights and excludes CPU storage and the OS.
-The earlier encoder-only measurements above used a different runtime snapshot.
+Peak MLX memory is the largest allocation reported by `mx.get_peak_memory()`
+after resetting the counter before each file-based call, in decimal GB. It
+includes resident encoder weights and excludes CPU storage and the OS. The
+encoder-only measurements above used a different runtime snapshot.
 
 | Saved output for one CT | All features | Pooled only |
 | :--- | ---: | ---: |
 | Archive size, bytes | 341,206,242 | 8,458 |
 | Pooled shape | (1, 1, 2048) | (1, 1, 2048) |
 
-The cohort's pooled-only values matched its full output exactly. A fresh
-Python 3.13 installation with MedMLX 0.13.1 ran direct NIfTI through the CLI
-and stdio MCP server. A supervised cohort returned two valid vectors and an
-input error for an intervening case with incorrect modality.
+Cohort pooled-only values match the full output exactly. A fresh Python 3.13
+installation with MedMLX 0.13.1 ran direct NIfTI through the CLI and stdio MCP
+server. A supervised cohort returned two valid vectors and an input error for an
+intervening case with incorrect modality.
 
 ## Phenotype comparison
 
@@ -393,10 +430,10 @@ features, isolating the new layer from backbone differences.
 | `HCC_063` | 1.31 × 10⁻⁶ | 1.04 × 10⁻⁶ | 5.96 × 10⁻⁸ | 10 |
 | `amos_0008` | 1.55 × 10⁻⁶ | 3.73 × 10⁻⁷ | 2.98 × 10⁻⁸ | 10 |
 
-The two released-checkpoint synthetic volumes in `tests/test_encoder.py` also met
-the phenotype criterion against the same upstream forward. Adding the classifier
-raised peak MLX memory from 1.466 to 1.480 GB for one `HCC_063` run and from 1.892
-to 1.906 GB for the shared encoder across both scans.
+The two released-checkpoint synthetic volumes in `tests/test_encoder.py` also meet
+the phenotype criterion against the same upstream forward. The classifier raises
+peak MLX memory from 1.466 to 1.480 GB for one `HCC_063` run and from 1.892 to
+1.906 GB for the shared encoder across both scans.
 
 ## Five-year prediction comparison
 
@@ -425,14 +462,18 @@ from 768 to 512 values. `MerlinArchitecture` divides it by its L2 norm. The imag
 side applies `contrastive_head`, a 1x1x1 convolution from 2,048 to 512 channels, to
 the pooled features and normalizes the result the same way.
 
-The port encodes each text alone, so no padding enters. Merlin passes no global
-attention mask, so every Longformer layer uses local attention only: a token sees
-keys at most 256 positions away (`attention_window` 512). A band mask on MLX's
-scaled-dot-product attention reproduces it; upstream's padding to a multiple of the
-window adds only masked keys. The global-attention projections and pooler are
-unused and omitted. Queries are divided by 8 before the product, as in Longformer.
-GELU is the exact erf form. The `logit_scale` parameter is not used: the runner
-reports cosine similarity.
+Differences in the port:
+
+- **No padding:** each text is encoded alone.
+- **Local attention only:** Merlin passes no global attention mask, so a token
+  sees keys at most 256 positions away (`attention_window` 512). A band mask on
+  MLX's scaled-dot-product attention reproduces it. Upstream's padding to a
+  multiple of the window adds only masked keys.
+- **Omitted:** the global-attention projections and pooler are unused. The
+  `logit_scale` parameter is unused because the runner reports cosine
+  similarity.
+- **Arithmetic:** queries are divided by 8 before the product, as in Longformer.
+  GELU is the exact erf form.
 
 Conversion with `--tokenizer` writes `text.safetensors` (197 tensors),
 `projection.safetensors` (text `linear_layer` and image `contrastive_head` as dense
@@ -446,15 +487,16 @@ layers) and the given `tokenizer.json`. The shipped tokenizer is that of
 Longformer and the Clinical-Longformer tokenizer. A seeded two-layer model with an
 8-token window exercises the band on every text through conversion and the runner.
 The released weights were compared on the upstream demo report, a written HCC
-report, two prompts and two long reports of 872 and 1,024 (truncated) tokens. Token
-IDs matched exactly and the largest embedding difference was 1.99 × 10⁻⁷. Both
-tests use the pooled-output criterion above.
+report, two prompts and two long reports of 872 and 1,024 (truncated) tokens.
+Token IDs match exactly and the largest embedding difference is 1.99 × 10⁻⁷.
+Both tests use the pooled-output criterion above.
 
 For real CT, `merlin` wrote pooled features for `HCC_063` and `amos_0008`, and
 `merlin-text` scored the two reports and six prompts against them. The HCC report
 was written for this comparison and the demo report is upstream's example. The
 reference ran the pinned I3ResNet image-text forward and `TextEncoder` with the
-released checkpoint on the M5 Max CPU in FP32.
+released checkpoint on the M5 Max CPU in FP32. Similarity columns are cosine
+scores.
 
 | Scan | Image embedding max absolute error | Similarity max absolute error | HCC report | Demo report |
 | :--- | ---: | ---: | ---: | ---: |
@@ -479,14 +521,17 @@ the text before the first "###". Its stopping criterion names token 48134, which
 lies outside RadLLaMA's 32,000-token vocabulary and never fires. The checkpoint's
 image backbone differs from the released image-text checkpoint's.
 
-The port decodes each scan alone, as upstream with batch size one. The image
-tokens' keys and values are computed once per scan and shared by all 13 organ
-systems: attention is causal and the image tokens come first. A section stops at
-the end token, at the first "###" or after 128 tokens; upstream discards
-everything after the first "###", so stopping there changes no text. Upstream's
-CheXagentTokenizer ignores `skip_special_tokens` and would keep a trailing `</s>`;
-the port omits special tokens. On the scans below every section reached "###"
-before the end token.
+Differences in the port:
+
+- **Batch size one:** each scan is decoded alone, as upstream does.
+- **Shared image keys and values:** computed once per scan and reused by all 13
+  organ systems, because attention is causal and the image tokens come first.
+- **Stopping:** a section stops at the end token, at the first "###" or after
+  128 tokens. Upstream discards everything after the first "###", so stopping
+  there changes no text. On the scans below every section reached "###" before
+  the end token.
+- **Special tokens:** upstream's CheXagentTokenizer ignores
+  `skip_special_tokens` and would keep a trailing `</s>`. The port omits them.
 
 Conversion with `--tokenizer` writes `image.safetensors` (the FP32 backbone and
 adapter), four decoder shards with LoRA merged into the query and value weights in
@@ -526,6 +571,21 @@ value entering any decoder layer was about 2,130 on every scan, against FP16's
 limit of 65,504. The FP16 decoder wrote "gastrointestinal tract: no evidence of
 bowel obstruction." for the `HCC_016` bowel section, where upstream wrote "bowel:
 normal." and its two highest-scoring first tokens differed by 0.16.
+
+`run()` encodes the CT and frees the image backbone before it loads the decoder, and
+`load_model()` keeps an unpacked backbone beside the decoder. On `HCC_063` (M5 Max,
+MLX 0.32.5) the FP16 peaks were 14.3 GB for `run()` and 15.2 GB with `load_model()`,
+against 15.2 and 15.7 GB with a resident backbone, packed for `load_model()`. All 13
+sections were unchanged.
+
+`quantize="8bit"` rounds each decoder layer's projection weights to 8-bit affine
+integers in groups of 64 with `mx.quantize` while the bundle loads, one layer at a
+time; the embedding, norms and FP32 output projection keep their precision. On
+`HCC_063`, 12 of 13 sections matched the FP16 decoder token for token, and the
+musculoskeletal section read "bones: no suspicious osseous lesions identified."
+Peak MLX memory was 8.4 GB for `run()` and 9.2 GB with `load_model()`. Uncalibrated
+4-bit weights turned all 13 sections into German or unrelated text and are not
+offered.
 
 ## Reproduce the showcase
 

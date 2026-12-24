@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from merlin_mlx.encoder import ImageEncoder
     from merlin_mlx.medmlx import MerlinModel, load_model, run
-    from merlin_mlx.report_generator import ReportGenerator
+    from merlin_mlx.report_generator import Quantize, ReportGenerator
     from merlin_mlx.text_encoder import TextEncoder
 
 __all__ = [
@@ -35,11 +35,16 @@ def load_text_encoder(bundle: str | Path) -> TextEncoder:
     return load(bundle)
 
 
-def load_report_generator(bundle: str | Path, *, prepare_for_reuse: bool = True) -> ReportGenerator:
+def load_report_generator(
+    bundle: str | Path,
+    *,
+    prepare_for_reuse: bool = True,
+    quantize: Quantize | None = None,
+) -> ReportGenerator:
     """Load a native report bundle when report generation is requested."""
     from merlin_mlx.report_generator import load_report_generator as load
 
-    return load(bundle, prepare_for_reuse=prepare_for_reuse)
+    return load(bundle, prepare_for_reuse=prepare_for_reuse, quantize=quantize)
 
 
 def __getattr__(name: str) -> object:

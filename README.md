@@ -16,7 +16,7 @@ Extract a 2,048-value feature vector, four spatial feature grids and 1,692 pheno
 
 <sub>Coronal maximum projections of a CT (left) and Merlin feature channels 89 and 47 (center and right). [TotalSegmentator](https://doi.org/10.5281/zenodo.10047263) case s1366, Jakob Wasserthal, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).</sub>
 
-[Model guide](https://medmlx.org/models/merlin-mlx/) · [Weights](https://huggingface.co/MedMLX/merlin) · [Original model](https://github.com/StanfordMIMI/Merlin)
+[Model guide](https://medmlx.org/models/merlin-mlx/) · [Get started with MedMLX](https://medmlx.org/get-started/) · [Weights](https://huggingface.co/MedMLX/merlin) · [Original model](https://github.com/StanfordMIMI/Merlin)
 
 </div>
 
@@ -149,7 +149,7 @@ result = draft_report(input_path="ct.nii.gz", metadata_path="ct.json", output_di
 print(open(result["outputs"]["report"]).read())
 ```
 
-`organ_systems` picks sections, in order, from lower thorax, liver, gallbladder, spleen, pancreas, adrenal glands, kidneys, bowel, peritoneum, pelvic, circulatory, lymph nodes and musculoskeletal; all 13 by default. `report.txt` holds one line per section. `report.json` adds each section's token count and why it stopped. Decoding follows Stanford's demo: greedy, with repetition penalty 1.2 and at most 128 new tokens per section. `merlin_mlx.report.load_model()` keeps the generator loaded across calls.
+`organ_systems` picks sections, in order, from lower thorax, liver, gallbladder, spleen, pancreas, adrenal glands, kidneys, bowel, peritoneum, pelvic, circulatory, lymph nodes and musculoskeletal; all 13 by default. `report.txt` holds one line per section. `report.json` adds each section's token count and why it stopped. Decoding follows Stanford's demo: greedy, with repetition penalty 1.2 and at most 128 new tokens per section. Pass `quantize="8bit"` to store the decoder layers as 8-bit integers: peak MLX memory falls to about 9 GB, and a section can be worded differently. `merlin_mlx.report.load_model()` keeps the generator loaded across calls.
 
 - **Draft text** — Sections follow the style of Merlin's lowercase training reports, including image references such as "(3/90)" that do not point into your scan.
 
@@ -166,7 +166,7 @@ See the [technical notes](https://github.com/MedMLX/merlin-mlx/blob/main/docs/te
 Follow the [MedMLX MCP setup guide](https://github.com/MedMLX/medmlx/blob/main/docs/mcp.md) to run `merlin`, `merlin-five-year`, `merlin-text` and `merlin-report` from an MCP client.
 
 ```sh
-uv tool install --python 3.13 --with "merlin-mlx>=0.2.1" "medmlx[mcp]>=0.13.1"
+uv tool install --python 3.13 "medmlx[all,mcp]"
 ```
 
 Run these commands from the folder with your scan and metadata.

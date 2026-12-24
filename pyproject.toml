@@ -7,7 +7,7 @@ name = "merlin-mlx"
 version = "0.2.1"
 description = "Extract 3D CT features with Merlin in native MLX on Apple Silicon"
 readme = "README.md"
-requires-python = ">=3.13,<3.14"
+requires-python = ">=3.13,<3.15"
 license = "Apache-2.0 AND MIT"
 license-files = ["LICENSE", "UPSTREAM_LICENSE", "THIRD_PARTY_NOTICES.md"]
 authors = [
@@ -22,6 +22,7 @@ classifiers = [
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3 :: Only",
   "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
   "Topic :: Scientific/Engineering :: Artificial Intelligence",
   "Topic :: Scientific/Engineering :: Image Processing",
   "Topic :: Scientific/Engineering :: Medical Science Apps.",
@@ -37,7 +38,7 @@ keywords = [
   "ct",
 ]
 dependencies = [
-  "medmlx-core[nifti]>=0.3.7,<0.4",
+  "medmlx-core[nifti]>=0.3.8,<0.4",
   "nibabel>=5.4.2,<6",
   "mlx>=0.32.5,<0.33; platform_system == 'Darwin' and platform_machine == 'arm64'",
   "numpy>=2.0,<3",

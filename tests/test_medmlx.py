@@ -16,6 +16,31 @@ from merlin_mlx.bundle import FIVE_YEAR_COUNT, PHENOTYPE_COUNT
 from merlin_mlx.medmlx import Selection, run
 
 
+@pytest.mark.parametrize("bad_quantize", ["4bit", 8])
+def test_report_rejects_unsupported_quantize_before_loading(
+    tmp_path: Path, bad_quantize: object
+) -> None:
+    """Unsupported quantize values must raise InvalidInputError before touching weights."""
+    bad = cast(report.Quantize, bad_quantize)
+    with pytest.raises(InvalidInputError, match="quantize"):
+        report.validate_arguments(
+            input_path="ct.nii.gz",
+            metadata_path="ct.json",
+            output_dir=str(tmp_path / "out"),
+            quantize=bad,
+        )
+    with pytest.raises(InvalidInputError, match="quantize"):
+        report.run(
+            input_path=str(tmp_path / "absent.nii.gz"),
+            metadata_path=str(tmp_path / "absent.json"),
+            output_dir=str(tmp_path / "out"),
+            quantize=bad,
+        )
+    with pytest.raises(InvalidInputError, match="quantize"):
+        report.load_model(weights_path=str(tmp_path / "absent"), quantize=bad)
+    assert not (tmp_path / "out").exists()
+
+
 def fake_bundle(folder: Path, classes: int = PHENOTYPE_COUNT) -> None:
     """A valid configuration beside unread weight files, for runners with a fake encoder."""
     folder.mkdir()
@@ -74,9 +99,10 @@ def test_run_writes_validated_outputs_and_metadata(
         def __init__(self, classes: int) -> None:
             self.classes = classes
 
-        def encode(self, values: mx.array) -> Encoding:
+        def encode(self, values: mx.array, *, include_spatial: bool) -> Encoding:
             return Encoding(
-                pooled=values, spatial=(values,), probabilities=mx.zeros((1, self.classes))
+                pooled=values, spatial=(values,) if include_spatial else (),
+                probabilities=mx.zeros((1, self.classes))
             )
 
     def load_encoder(path: str | Path, *, prepare_for_reuse: bool) -> Encoder:
@@ -151,10 +177,11 @@ def test_cohort_matches_prepared_input_and_reuses_encoder(
     loads: list[bool] = []
 
     class Encoder:
-        def encode(self, values: mx.array) -> Encoding:
+        def encode(self, values: mx.array, *, include_spatial: bool) -> Encoding:
             center = values[:, :, 112, 112, 80]
             return Encoding(
-                pooled=center[None], spatial=(center,) * 4, probabilities=mx.zeros((1, 1692))
+                pooled=center[None], spatial=(center,) * 4 if include_spatial else (),
+                probabilities=mx.zeros((1, 1692))
             )
 
     def load_encoder(path: Path, *, prepare_for_reuse: bool) -> Encoder:

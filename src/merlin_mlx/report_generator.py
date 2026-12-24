@@ -4,20 +4,20 @@ from __future__ import annotations
 
 import importlib
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Protocol, cast
 
+from medmlx_core.errors import AssetNotReadyError, InvalidInputError, ModelExecutionError
 from medmlx_core.runtime import import_mlx
 from medmlx_core.weights import load_tensors
 
-from merlin_mlx._runtime import apply_cache_limit
 from merlin_mlx.bundle import Profile, expected_shapes, load_tokenizer_file, read_json_object
 from merlin_mlx.encoder import ImageBackbone
 
 if TYPE_CHECKING:
-    from mlx.core import array
+    from mlx.core import Dtype, array
 
 REPORT_FORMAT = "merlin-mlx-report"
 REPORT_MODEL_ID = "merlin-report"
@@ -37,6 +37,11 @@ DECODER_FILES = tuple(
     f"decoder-{index}-of-{DECODER_SHARDS}.safetensors" for index in range(1, DECODER_SHARDS + 1)
 )
 REPORT_FILES = ("config.json", "image.safetensors", *DECODER_FILES, "tokenizer.json")
+# Opt-in round-to-nearest affine quantization of the decoder's linear weights.
+# Uncalibrated 4-bit turned every HCC_063 section into German or unrelated text,
+# so only 8-bit is offered.
+QUANTIZE_GROUP_SIZE = 64
+QUANTIZE_BITS: dict[str, int] = {"8bit": 8}
 
 # The 13 organ systems of upstream report_generation_demo.py, in its order. Each
 # section is generated from "Generate a radiology report for <system>###\n".
@@ -57,7 +62,27 @@ ORGAN_SYSTEMS = (
 )
 
 type DecoderDtype = Literal["float32", "float16"]
+type Quantize = Literal["8bit"]
 type Stop = Literal["section_end", "eos", "length"]
+
+
+@dataclass(frozen=True, slots=True)
+class QuantizedMatrix:
+    """Affine-quantized ``(out, in)`` weight for ``mx.quantized_matmul``."""
+
+    weight: array
+    scales: array
+    biases: array
+    bits: int
+
+
+def parse_quantize(quantize: object) -> int | None:
+    """Return the bit width of a report-decoder quantization mode, or None for none."""
+    if quantize is None:
+        return None
+    if isinstance(quantize, str) and quantize in QUANTIZE_BITS:
+        return QUANTIZE_BITS[quantize]
+    raise InvalidInputError(f"quantize must be '8bit' or None; got {quantize!r}")
 
 
 @dataclass(frozen=True)
@@ -220,18 +245,23 @@ class ReportGenerator:
     the attention is causal and they come first. Each section stops at the end
     token, at the first "###" or after 128 new tokens; upstream keeps only the
     text before the first "###", so stopping there changes no output.
+
+    ``quantized`` holds the decoder projections that ``load_report_generator``
+    quantized; they are absent from ``decoder``. ``image`` is None for a decoder
+    that only reads prefixes from ``image_prefixes``.
     """
 
     def __init__(
         self,
-        image: ImageBackbone,
+        image: ImageBackbone | None,
         adapter: dict[str, array],
         decoder: dict[str, array],
         profile: DecoderProfile,
         tokenizer: ReportTokenizer,
+        *,
+        quantized: Mapping[str, QuantizedMatrix] | None = None,
     ) -> None:
         runtime = import_mlx()
-        apply_cache_limit(runtime)
         self._evaluate = runtime.eval
         import mlx.core as mx
 
@@ -239,6 +269,7 @@ class ReportGenerator:
         self.image = image
         self.adapter = adapter
         self.weights = decoder
+        self.quantized_weights: dict[str, QuantizedMatrix] = dict(quantized or {})
         self.profile = profile
         self.dtype = decoder["embed_tokens.weight"].dtype
         self.precision: DecoderDtype = "float16" if self.dtype == mx.float16 else "float32"
@@ -253,7 +284,18 @@ class ReportGenerator:
             self._prompts[organ] = ids[1:]
 
     def _linear(self, x: array, key: str) -> array:
-        return x @ self.weights[key].T
+        packed = self.quantized_weights.get(key)
+        if packed is None:
+            return x @ self.weights[key].T
+        return self._mx.quantized_matmul(
+            x,
+            packed.weight,
+            scales=packed.scales,
+            biases=packed.biases,
+            transpose=True,
+            group_size=QUANTIZE_GROUP_SIZE,
+            bits=packed.bits,
+        )
 
     def _norm(self, x: array, key: str) -> array:
         return self._mx.fast.rms_norm(x, self.weights[key], self.profile.rms_norm_eps)
@@ -331,22 +373,9 @@ class ReportGenerator:
 
     def image_tokens(self, volume: array) -> array:
         """Adapter outputs (B, tokens, hidden) in the decoder's dtype."""
-        mx = self._mx
-        grid = self.image.grid(volume)
-        with mx.stream(mx.gpu):
-            tokens = mx.reshape(grid, (int(grid.shape[0]), -1, IMAGE_FEATURES))
-            projected = mx.addmm(
-                self.adapter["adapter.bias"], tokens, self.adapter["adapter.weight"].T
-            )
-            projected = projected.astype(self.dtype)
-            # A finite FP32 adapter output can overflow the FP16 decoder.
-            finite = mx.all(mx.isfinite(projected))
-            self._evaluate(projected, finite)
-        if not bool(finite.item()):
-            raise ValueError("Merlin produced nonfinite report image tokens")
-        del grid
-        mx.clear_cache()
-        return projected
+        if self.image is None:
+            raise ValueError("This report generator was built without its image backbone")
+        return image_prefixes(self.image, self.adapter, volume, self.dtype)
 
     def _section(self, organ: str, cache: list[tuple[array, array]], start: int) -> Section:
         mx = self._mx
@@ -370,15 +399,24 @@ class ReportGenerator:
         text = self._tokenizer.decode(generated, skip_special_tokens=True)
         return Section(organ, text.split(SECTION_END)[0], tuple(generated), stop)
 
+    def _check_systems(self, organ_systems: Sequence[str]) -> None:
+        unknown = [organ for organ in organ_systems if organ not in self._prompts]
+        if unknown or not organ_systems:
+            raise ValueError(f"organ_systems must be a nonempty subset of {ORGAN_SYSTEMS}")
+
     def generate(
         self, volume: array, organ_systems: Sequence[str] = ORGAN_SYSTEMS
     ) -> list[list[Section]]:
         """One list of sections per scan, in the requested organ-system order."""
+        self._check_systems(organ_systems)
+        return self.decode_prefixes(self.image_tokens(volume), organ_systems)
+
+    def decode_prefixes(
+        self, prefixes: array, organ_systems: Sequence[str] = ORGAN_SYSTEMS
+    ) -> list[list[Section]]:
+        """Sections for adapter outputs from ``image_tokens`` or ``image_prefixes``."""
         mx = self._mx
-        unknown = [organ for organ in organ_systems if organ not in self._prompts]
-        if unknown or not organ_systems:
-            raise ValueError(f"organ_systems must be a nonempty subset of {ORGAN_SYSTEMS}")
-        prefixes = self.image_tokens(volume)
+        self._check_systems(organ_systems)
         longest = max(len(self._prompts[organ]) for organ in organ_systems)
         reports: list[list[Section]] = []
         with mx.stream(mx.gpu):
@@ -398,14 +436,31 @@ class ReportGenerator:
         return reports
 
 
-def load_report_generator(bundle: str | Path, *, prepare_for_reuse: bool = True) -> ReportGenerator:
-    """Load a converted report bundle; never unpickle at inference."""
-    apply_cache_limit(import_mlx())
+def image_prefixes(
+    image: ImageBackbone, adapter: dict[str, array], volume: array, dtype: Dtype
+) -> array:
+    """Adapter outputs (B, tokens, hidden) in the decoder's ``dtype``."""
+    runtime = import_mlx()
     import mlx.core as mx
 
-    root = Path(bundle)
-    config = read_report_config(root)
-    tokenizer = read_report_tokenizer(root / "tokenizer.json", config.decoder.vocab)
+    grid = image.grid(volume)
+    with mx.stream(mx.gpu):
+        tokens = mx.reshape(grid, (int(grid.shape[0]), -1, IMAGE_FEATURES))
+        projected = mx.addmm(adapter["adapter.bias"], tokens, adapter["adapter.weight"].T)
+        projected = projected.astype(dtype)
+        # A finite FP32 adapter output can overflow the FP16 decoder.
+        finite = mx.all(mx.isfinite(projected))
+        runtime.eval(projected, finite)
+    if not bool(finite.item()):
+        raise ValueError("Merlin produced nonfinite report image tokens")
+    del grid
+    mx.clear_cache()
+    return projected
+
+
+def _load_image(
+    root: Path, config: ReportConfig, *, prepare_for_reuse: bool
+) -> tuple[ImageBackbone, dict[str, array]]:
     image = load_tensors(
         root / "image.safetensors",
         model_id=REPORT_MODEL_ID,
@@ -413,16 +468,173 @@ def load_report_generator(bundle: str | Path, *, prepare_for_reuse: bool = True)
         shapes=image_shapes(config.image, config.decoder),
     )
     adapter = {name: image.pop(name) for name in ("adapter.weight", "adapter.bias")}
+    return ImageBackbone(image, config.image, prepare_for_reuse=prepare_for_reuse), adapter
+
+
+def _validate_safetensors_headers(
+    path: Path, shapes: Mapping[str, tuple[int, ...]], dtypes: Mapping[str, Dtype]
+) -> dict[str, array]:
+    """Open a safetensors file lazily and check names, shapes and dtypes as ``load_tensors``.
+
+    ``medmlx_core.weights.load_tensors`` reads every tensor at once; the quantized
+    loader needs them unread so that it can quantize one layer at a time.
+    """
+    import mlx.core as mx
+
+    try:
+        loaded = mx.load(str(path), format="safetensors")
+    except (OSError, RuntimeError, ValueError) as error:
+        raise AssetNotReadyError(
+            f"Merlin report decoder weights {path}: cannot read: {error}",
+            reason=f"unreadable {path.name}",
+        ) from error
+    if not isinstance(loaded, dict):
+        raise AssetNotReadyError(
+            f"Merlin report decoder weights {path}: not a tensor mapping",
+            reason=f"unreadable {path.name}",
+        )
+    tensors = {str(name): value for name, value in loaded.items()}
+    missing = sorted(shapes.keys() - tensors.keys())
+    unexpected = sorted(tensors.keys() - shapes.keys())
+    if missing or unexpected:
+        raise AssetNotReadyError(
+            f"Merlin report decoder weights {path}: tensor names differ; missing {missing[:4]}, "
+            f"unexpected {unexpected[:4]} ({len(missing)} missing, {len(unexpected)} unexpected)",
+            reason=f"mismatched {path.name}",
+        )
+    for name, value in tensors.items():
+        if tuple(value.shape) != tuple(shapes[name]):
+            raise AssetNotReadyError(
+                f"Merlin report decoder weights {path}: tensor {name} has shape "
+                f"{tuple(value.shape)}, expected {tuple(shapes[name])}",
+                reason=f"mismatched {path.name}",
+            )
+        expected = dtypes.get(name, mx.float32)
+        if value.dtype != expected:
+            raise AssetNotReadyError(
+                f"Merlin report decoder weights {path}: tensor {name} has dtype {value.dtype}, "
+                f"expected {expected}",
+                reason=f"mismatched {path.name}",
+            )
+    return tensors
+
+
+def _load_quantized_decoder_shard(
+    path: Path,
+    shapes: Mapping[str, tuple[int, ...]],
+    dtypes: Mapping[str, Dtype],
+    bits: int,
+    decoder: dict[str, array],
+    quantized: dict[str, QuantizedMatrix],
+) -> None:
+    """Check and quantize one decoder shard a layer at a time.
+
+    Quantizing each layer as it is read keeps only one layer's FP16 weights
+    beside the packed ones. The embedding, norms and FP32 output tensors stay
+    unquantized in ``decoder``.
+    """
+    runtime = import_mlx()
+    import mlx.core as mx
+
+    tensors = _validate_safetensors_headers(path, shapes, dtypes)
+    groups: dict[str, list[str]] = {}
+    for name in tensors:
+        groups.setdefault(".".join(name.split(".")[:2]), []).append(name)
+    for names in groups.values():
+        checks = [mx.all(mx.isfinite(mx.reshape(tensors[name], (-1,)))) for name in names]
+        packed: dict[str, QuantizedMatrix] = {}
+        for name in names:
+            if name.startswith("layers.") and tensors[name].ndim == 2:
+                weight, scales, biases = mx.quantize(
+                    tensors.pop(name), group_size=QUANTIZE_GROUP_SIZE, bits=bits, mode="affine"
+                )
+                packed[name] = QuantizedMatrix(weight, scales, biases, bits)
+        dense = {name: tensors.pop(name) for name in names if name not in packed}
+        runtime.eval(
+            checks,
+            list(dense.values()),
+            [(matrix.weight, matrix.scales, matrix.biases) for matrix in packed.values()],
+        )
+        for name, check in zip(names, checks, strict=True):
+            if not bool(check.item()):
+                raise AssetNotReadyError(
+                    f"Merlin report decoder weights {path}: tensor {name} has non-finite values",
+                    reason=f"mismatched {path.name}",
+                )
+        quantized |= packed
+        decoder |= dense
+    mx.clear_cache()
+
+
+def _load_decoder(
+    root: Path, config: ReportConfig, bits: int | None
+) -> tuple[dict[str, array], dict[str, QuantizedMatrix]]:
+    import mlx.core as mx
+
     dtype = mx.float16 if config.dtype == "float16" else mx.float32
     decoder: dict[str, array] = {}
+    quantized: dict[str, QuantizedMatrix] = {}
     for shard, name in enumerate(DECODER_FILES):
         shapes = decoder_shapes(config.decoder, shard)
-        decoder |= load_tensors(
-            root / name,
-            model_id=REPORT_MODEL_ID,
-            label="Merlin report decoder",
-            shapes=shapes,
-            dtypes={key: dtype for key in shapes if key not in OUTPUT_TENSORS},
-        )
-    backbone = ImageBackbone(image, config.image, prepare_for_reuse=prepare_for_reuse)
-    return ReportGenerator(backbone, adapter, decoder, config.decoder, tokenizer)
+        if bits is None:
+            decoder |= load_tensors(
+                root / name,
+                model_id=REPORT_MODEL_ID,
+                label="Merlin report decoder",
+                shapes=shapes,
+                dtypes={key: dtype for key in shapes if key not in OUTPUT_TENSORS},
+            )
+        else:
+            dtypes = {key: dtype for key in shapes if key not in OUTPUT_TENSORS}
+            _load_quantized_decoder_shard(root / name, shapes, dtypes, bits, decoder, quantized)
+    return decoder, quantized
+
+
+def load_report_generator(
+    bundle: str | Path, *, prepare_for_reuse: bool = True, quantize: Quantize | None = None
+) -> ReportGenerator:
+    """Load a converted report bundle; never unpickle at inference."""
+    bits = parse_quantize(quantize)
+    root = Path(bundle)
+    config = read_report_config(root)
+    tokenizer = read_report_tokenizer(root / "tokenizer.json", config.decoder.vocab)
+    backbone, adapter = _load_image(root, config, prepare_for_reuse=prepare_for_reuse)
+    decoder, quantized = _load_decoder(root, config, bits)
+    return ReportGenerator(
+        backbone, adapter, decoder, config.decoder, tokenizer, quantized=quantized
+    )
+
+
+def run_report_bundle(
+    bundle: str | Path,
+    volume: array,
+    organ_systems: Sequence[str] = ORGAN_SYSTEMS,
+    *,
+    quantize: Quantize | None = None,
+) -> tuple[list[list[Section]], DecoderDtype]:
+    """Generate one CT's sections with the image backbone and decoder never both resident.
+
+    The backbone encodes the CT and is freed before the decoder loads. Loading
+    errors propagate as raised; encoding and decoding errors become
+    ``ModelExecutionError``.
+    """
+    bits = parse_quantize(quantize)
+    root = Path(bundle)
+    config = read_report_config(root)
+    tokenizer = read_report_tokenizer(root / "tokenizer.json", config.decoder.vocab)
+    import mlx.core as mx
+
+    backbone, adapter = _load_image(root, config, prepare_for_reuse=False)
+    dtype = mx.float16 if config.dtype == "float16" else mx.float32
+    try:
+        prefixes = image_prefixes(backbone, adapter, volume, dtype)
+    except (ValueError, RuntimeError) as error:
+        raise ModelExecutionError(f"Merlin report generation failed: {error}") from error
+    del backbone, adapter
+    mx.clear_cache()
+    decoder, quantized = _load_decoder(root, config, bits)
+    generator = ReportGenerator(None, {}, decoder, config.decoder, tokenizer, quantized=quantized)
+    try:
+        return generator.decode_prefixes(prefixes, organ_systems), generator.precision
+    except (ValueError, RuntimeError) as error:
+        raise ModelExecutionError(f"Merlin report generation failed: {error}") from error

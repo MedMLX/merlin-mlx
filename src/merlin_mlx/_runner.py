@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Self, cast
 from zipfile import BadZipFile, ZipFile
 
 import numpy as np
+from medmlx_core.declarations import InputOption
 from medmlx_core.errors import AssetNotReadyError, InvalidInputError, ModelExecutionError
 from medmlx_core.files import input_file, output_targets
 from medmlx_core.outputs import RunResult as _RunResult
@@ -22,6 +23,8 @@ if TYPE_CHECKING:
     from merlin_mlx.encoder import Encoding, ImageEncoder
 
 type RunResult = _RunResult[dict[str, object]]
+
+CT_INPUTS: list[InputOption] = [{"images": {"input_path": {"modality": "CT", "units": "HU"}}}]
 
 # Each bundle's configuration comes first.
 IMAGE_FILES = ("config.json", "model.safetensors", "classifier.safetensors")
@@ -41,6 +44,22 @@ class Case:
     targets: dict[str, Path]
 
 
+def validate_input(input_path: str | Path, metadata_path: str | Path | None) -> None:
+    """Check the CT and sidecar pairing without reading files."""
+    source = Path(input_path)
+    if isinstance(metadata_path, str) and not metadata_path.strip():
+        raise InvalidInputError("metadata_path must be a nonempty path")
+    # The hub converts DICOM directories to NIfTI after checking arguments.
+    # Only the worker can reject a file with an unrecognized extension.
+    if source.suffix.lower() != ".npy":
+        if metadata_path is None:
+            raise InvalidInputError(
+                "CT NIfTI requires metadata_path with Modality=CT and IntensityUnits=HU"
+            )
+    elif metadata_path is not None:
+        raise InvalidInputError("metadata_path is only valid for NIfTI input")
+
+
 def read_case(
     input_path: str,
     metadata_path: str | None,
@@ -50,18 +69,10 @@ def read_case(
 ) -> Case:
     """Check the input and output paths, then read or prepare the CT tensor."""
     source = input_file("input_path", input_path).absolute()
-    sidecar = None
-    if source.name.lower().endswith((".nii", ".nii.gz")):
-        if metadata_path is None:
-            raise InvalidInputError(
-                "CT NIfTI requires metadata_path with Modality=CT and IntensityUnits=HU"
-            )
-        sidecar = input_file("metadata_path", metadata_path)
-    elif source.suffix.lower() == ".npy":
-        if metadata_path is not None:
-            raise InvalidInputError("metadata_path is only valid for NIfTI input")
-    else:
+    if not source.name.lower().endswith((".nii", ".nii.gz", ".npy")):
         raise InvalidInputError("input_path must be .nii, .nii.gz or a prepared .npy tensor")
+    validate_input(source, metadata_path)
+    sidecar = input_file("metadata_path", metadata_path) if metadata_path is not None else None
     targets = output_targets(
         output_dir,
         dict(names),
@@ -106,12 +117,8 @@ def checkpoint(
 
 def load(model_id: str, folder: Path, classes: int, *, reuse: bool) -> ImageEncoder:
     """Load the bundle and refuse one whose classifier belongs to the other model."""
-    from medmlx_core.runtime import import_mlx
-
     from merlin_mlx import load_encoder
-    from merlin_mlx._runtime import apply_cache_limit
 
-    apply_cache_limit(import_mlx())
     try:
         found = read_profile(folder).classes
         if found != classes:
@@ -143,15 +150,12 @@ def check_output(
             raise InvalidInputError(f"Output would replace a linked weights file: {target}")
 
 
-def encode(encoder: ImageEncoder, case: Case) -> Encoding:
+def encode(encoder: ImageEncoder, case: Case, *, include_spatial: bool) -> Encoding:
     from medmlx_core.runtime import import_mlx
 
-    from merlin_mlx._runtime import apply_cache_limit
-
     mx = import_mlx()
-    apply_cache_limit(mx)
     try:
-        return encoder.encode(mx.array(case.data))
+        return encoder.encode(mx.array(case.data), include_spatial=include_spatial)
     except (ValueError, RuntimeError) as error:
         raise ModelExecutionError(f"Merlin encoding failed: {error}") from error
 
@@ -227,9 +231,12 @@ class Session[Encoder]:
         self.close()
 
     def close(self) -> None:
-        """Release the shared encoder. Repeated calls are safe."""
+        """Release the shared encoder and any cleared MLX buffers. Repeated calls are safe."""
+        had_encoder = self._encoder is not None
         self._encoder = None
         self._closed = True
+        if had_encoder:
+            clear_mlx_cache()
 
     def _prepare(self, targets: Mapping[str, Path]) -> tuple[Path, Encoder]:
         """Return the fixed weights folder and the encoder, loading it on first use."""
@@ -244,6 +251,13 @@ class Session[Encoder]:
         if self._encoder is None:
             self._encoder = self._load(self._checkpoint)
         return self._checkpoint, self._encoder
+
+
+def clear_mlx_cache() -> None:
+    """Return freed MLX allocator buffers to the system after a run or session."""
+    from medmlx_core.runtime import import_mlx
+
+    import_mlx().clear_cache()
 
 
 def _read_tensor(source: Path) -> NDArray[np.float32]:

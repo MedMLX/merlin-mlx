@@ -22,7 +22,6 @@ from medmlx_core.runtime import import_mlx
 from medmlx_core.typing import NeuralRuntime
 from medmlx_core.weights import load_tensors
 
-from merlin_mlx._runtime import apply_cache_limit
 from merlin_mlx._stem import prepare_stem_weight, stem_convolution
 from merlin_mlx.bundle import (
     DEFAULT_PROFILE,
@@ -73,7 +72,6 @@ class ImageBackbone:
         prepare_for_reuse: bool = True,
     ) -> None:
         mx = import_mlx()
-        apply_cache_limit(mx)
         self._mx = mx
         self._nn = _nn()
         expected = expected_shapes(profile)
@@ -235,8 +233,8 @@ class ImageBackbone:
         return self._nn.relu(h + residual)
 
     def _forward(
-        self, volume: array, *, intervention: Intervention | None = None
-    ) -> tuple[array, ...]:
+        self, volume: array, *, include_spatial: bool, intervention: Intervention | None = None
+    ) -> tuple[array, tuple[array, ...]]:
         """Evaluate the stem and each bottleneck before building the next.
 
         The two largest stages are evaluated block by block and the others once
@@ -261,9 +259,12 @@ class ImageBackbone:
                     raise ValueError("Intervention must preserve feature shape and dtype")
                 x = changed
                 evaluate(x)
-            spatial.append(x)
-        pooled = self._mx.mean(x, axis=(1, 2, 3))[None]
-        return (pooled, *spatial)
+            if include_spatial:
+                spatial.append(x)
+            elif not bool(self._mx.all(self._mx.isfinite(x)).item()):
+                # Check each grid before letting its buffer go.
+                raise ValueError("Merlin produced nonfinite features")
+        return x, tuple(spatial)
 
     def _check(self, volume: array) -> None:
         if volume.ndim != 5 or volume.shape[1] != 1 or volume.dtype != self._mx.float32:
@@ -275,11 +276,7 @@ class ImageBackbone:
         """Final-stage features, (B,D,H,W,2048), before pooling."""
         self._check(volume)
         with self._mx.stream(self._mx.gpu):
-            *_, last = self._forward(volume)
-            finite = self._mx.all(self._mx.isfinite(last))
-            self._mx.eval(last, finite)
-        if not bool(finite.item()):
-            raise ValueError("Merlin produced nonfinite features")
+            last, _ = self._forward(volume, include_spatial=False)
         return last
 
 
@@ -315,11 +312,17 @@ class ImageEncoder(ImageBackbone):
                 raise ValueError(f"Expected {name} shape={shape}, dtype=float32")
             self.weights[name] = value
 
-    def encode(self, volume: array, *, intervention: Intervention | None = None) -> Encoding:
+    def encode(
+        self, volume: array, *, intervention: Intervention | None = None,
+        include_spatial: bool = True,
+    ) -> Encoding:
+        """Return an empty spatial tuple when only pooled features and scores are needed."""
         self._check(volume)
         with self._mx.stream(self._mx.gpu):
-            pooled, *spatial_outputs = self._forward(volume, intervention=intervention)
-            spatial = tuple(spatial_outputs)
+            last, spatial = self._forward(
+                volume, include_spatial=include_spatial, intervention=intervention
+            )
+            pooled = self._mx.mean(last, axis=(1, 2, 3))[None]
             # Upstream applies its 1x1x1 classifier to the pooled features, then a
             # sigmoid: one independent probability per output.
             probabilities = self._mx.sigmoid(
@@ -340,7 +343,6 @@ class ImageEncoder(ImageBackbone):
 
 def load_encoder(bundle: str | Path, *, prepare_for_reuse: bool = True) -> ImageEncoder:
     """Load an explicitly converted image-tower bundle; never unpickle at inference."""
-    apply_cache_limit(import_mlx())
     root = Path(bundle)
     profile = read_profile(root)
     # Only used to name the matching Hub repository in setup hints.
