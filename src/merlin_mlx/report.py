@@ -48,8 +48,9 @@ MODEL: ModelDeclaration = {
     "run": "merlin_mlx.report:run",
     "cohort": "merlin_mlx.report:load_model",
     "validate_arguments": "merlin_mlx.report:validate_arguments",
-    # All 13 organ systems for one 224x224x160 CT with the FP16 decoder on an M5 Max.
-    "peak_memory_gb": 16.0,
+    # All 13 organ systems for one 224x224x160 CT with load_model() and the FP16
+    # decoder on an M5 Max.
+    "peak_memory_gb": 15.2,
     "summary": (
         "Draft findings for 13 abdominal organ systems from a CT with Merlin's "
         "image encoder and RadLLaMA; FP16 decoder, or 8-bit with quantize."
@@ -107,7 +108,8 @@ def run(
     """Generate one findings section per organ system for each scan.
 
     Args:
-        input_path: Scalar 3D .nii or .nii.gz, or finite .npy in (B, 1, H, W, D) order.
+        input_path: Scalar 3D .nii or .nii.gz in HU, or a prepared float32 .npy in
+            (B, 1, H, W, D) order with HU -1000 to 1000 scaled to 0 to 1.
         output_dir: Directory outside the weights for report.txt and report.json.
         metadata_path: Required only for NIfTI. JSON must establish CT, HU and mm
             (the header can establish mm). See merlin_mlx.prepare.prepare.

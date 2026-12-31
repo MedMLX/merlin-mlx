@@ -111,7 +111,8 @@ def run(
     """Extract features and phenotype probabilities from one CT or prepared tensor.
 
     Args:
-        input_path: Scalar 3D .nii or .nii.gz, or finite .npy in (B, 1, H, W, D) order.
+        input_path: Scalar 3D .nii or .nii.gz in HU, or a prepared float32 .npy in
+            (B, 1, H, W, D) order with HU -1000 to 1000 scaled to 0 to 1.
         output_dir: Directory outside the weights for features.npz, phenotypes.csv and
             features.json.
         metadata_path: Required only for NIfTI. JSON must establish CT, HU and mm

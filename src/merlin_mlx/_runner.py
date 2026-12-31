@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -261,7 +262,7 @@ def clear_mlx_cache() -> None:
 
 
 def _read_tensor(source: Path) -> NDArray[np.float32]:
-    """Read a finite float32 ``(B, 1, H, W, D)`` tensor without unpickling."""
+    """Read a prepared float32 ``(B, 1, H, W, D)`` tensor in [0, 1] without unpickling."""
     try:
         with source.open("rb") as stream:
             loaded: object = np.load(stream, allow_pickle=False)
@@ -280,6 +281,12 @@ def _read_tensor(source: Path) -> NDArray[np.float32]:
     if array.ndim != 5 or array.shape[1] != 1 or min(array.shape) <= 0:
         raise InvalidInputError(f"input_path must be shaped (B, 1, H, W, D), got {array.shape}")
     data = cast(NDArray[np.float32], array)
-    if not np.all(np.isfinite(data)):
+    low, high = float(data.min()), float(data.max())
+    if not math.isfinite(low) or not math.isfinite(high):
         raise InvalidInputError("input_path contains nonfinite values")
+    if low < 0 or high > 1:
+        raise InvalidInputError(
+            f"input_path values must be between 0 and 1, got {low:g} to {high:g}. "
+            "Pass the CT as NIfTI or prepare it with python -m merlin_mlx.prepare"
+        )
     return data

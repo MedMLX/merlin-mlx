@@ -85,7 +85,8 @@ Shapes and outputs:
   acquisition or dataset metadata. Unknown NIfTI spatial units need an explicit
   millimeter declaration.
 - **Refused inputs:** conflicting units, uncoded or conflicting geometry, shear,
-  singular affines, nonfinite intensities and non-3D inputs.
+  singular affines, nonfinite intensities and non-3D inputs. A prepared `.npy`
+  with values outside `[0,1]`, such as raw HU, is also refused.
 - **Direct NIfTI runs:** `features.json` holds geometry, version information
   and the transform sequence, plus only the CT, intensity and spatial unit
   fields from the source metadata.

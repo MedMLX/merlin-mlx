@@ -93,7 +93,7 @@ def test_seeded_report_bundle_and_runner_match_upstream(
     tokenizer = tmp_path / "tokenizer.json"
     write_report_tokenizer(tokenizer)
     convert_report(source, tokenizer, bundle, profile, "float32", Profile((1, 1, 1, 1)))
-    volume = np.random.default_rng(7).standard_normal((1, 1, 64, 64, 64)).astype(np.float32)
+    volume = np.random.default_rng(7).random((1, 1, 64, 64, 64), np.float32)
     prepared = tmp_path / "volume.npy"
     np.save(prepared, volume)
 
@@ -223,7 +223,7 @@ def test_eight_bit_report_matches_between_run_and_cohort(
     tokenizer = tmp_path / "tokenizer.json"
     write_report_tokenizer(tokenizer)
     convert_report(source, tokenizer, bundle, profile, "float16", Profile((1, 1, 1, 1)))
-    volume = np.random.default_rng(7).standard_normal((1, 1, 64, 64, 64)).astype(np.float32)
+    volume = np.random.default_rng(7).random((1, 1, 64, 64, 64), np.float32)
     prepared = tmp_path / "volume.npy"
     np.save(prepared, volume)
     assert len(load_report_generator(bundle, quantize="8bit").quantized_weights) == 7 * 4

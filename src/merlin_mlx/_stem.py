@@ -27,23 +27,18 @@ uint bd = threadgroup_position_in_grid.z;
 int od = int(D_START) + int(bd % OD_OUT);
 int batch = int(bd / OD_OUT);
 
-constexpr int PATCH_ELEMS = C_IN * 3 * 13 * 13;
+constexpr int PATCH_ELEMS = 3 * 13 * 13;
 threadgroup float patch[PATCH_ELEMS];
 for (int idx = int(tid); idx < PATCH_ELEMS; idx += 256) {
-    int tmp = idx;
-    int ci_l = (C_IN == 1) ? 0 : (tmp % C_IN);
-    if (C_IN > 1) tmp /= C_IN;
-    int lx = tmp % 13;
-    tmp /= 13;
-    int ly = tmp % 13;
-    int lz = tmp / 13;
+    int lx = idx % 13;
+    int ly = (idx / 13) % 13;
+    int lz = idx / (13 * 13);
     int z = od + lz - 1;
     int y = 2 * int(oh0) + ly - 3;
     int xx = 2 * int(ow0) + lx - 3;
     float val = 0.0f;
     if (z >= 0 && z < int(D) && y >= 0 && y < int(H) && xx >= 0 && xx < int(W)) {
-        size_t gidx = ((((size_t)batch * D + z) * H + y) * W + xx) * C_IN + ci_l;
-        val = x[gidx];
+        val = x[(((size_t)batch * D + z) * H + y) * W + xx];
     }
     patch[idx] = val;
 }
@@ -63,30 +58,22 @@ for (int ci = 0; ci < 3; ++ci) {
             for (int kw = 0; kw < 7; ++kw) {
                 float weight = w[(((ci * 3 + kd) * 7 + kh) * 7 + kw) * 64 + co];
                 int py = int(2 * dy) + kh;
-                int p0 = (C_IN == 1)
-                    ? ((kd * 13 + py) * 13 + kw)
-                    : (((kd * 13 + py) * 13 + kw) * 3 + ci);
-                int step = (C_IN == 1) ? 2 : 6;
+                int p0 = (kd * 13 + py) * 13 + kw;
                 acc0 = metal::fma(patch[p0], weight, acc0);
-                acc1 = metal::fma(patch[p0 + step], weight, acc1);
-                acc2 = metal::fma(patch[p0 + 2 * step], weight, acc2);
-                acc3 = metal::fma(patch[p0 + 3 * step], weight, acc3);
+                acc1 = metal::fma(patch[p0 + 2], weight, acc1);
+                acc2 = metal::fma(patch[p0 + 4], weight, acc2);
+                acc3 = metal::fma(patch[p0 + 6], weight, acc3);
             }
         }
     }
 }
 
 float accs[4] = {acc0, acc1, acc2, acc3};
-float alpha = FUSE_BN_RELU ? bn_alpha[co] : 1.0f;
-float beta = FUSE_BN_RELU ? bn_beta[co] : 0.0f;
 for (int dx = 0; dx < 4; ++dx) {
     int ow = int(ow0) + dx;
     if (ow < int(OW)) {
-        float v = accs[dx];
-        if (FUSE_BN_RELU) {
-            v = v * alpha + beta;
-            v = metal::isnan(v) ? v : metal::max(v, 0.0f);
-        }
+        float v = accs[dx] * bn_alpha[co] + bn_beta[co];
+        v = metal::isnan(v) ? v : metal::max(v, 0.0f);
         out[(((size_t)bd * OH + oh) * OW + ow) * 64 + co] = v;
     }
 }
@@ -100,65 +87,38 @@ def _stem_kernel() -> MetalKernel:
         output_names=["out"],
         source=_SOURCE,
         header="#pragma clang fp contract(off)\n",
-        compile_options={"math_mode": "safe"},
     )
 
 
-@lru_cache(maxsize=1)
-def _dummy_bn_params() -> tuple[array, array]:
-    mx = import_mlx()
-    return mx.ones((64,), dtype=mx.float32), mx.zeros((64,), dtype=mx.float32)
-
-
-def prepare_stem_weight(weight: array, *, mx: MlxRuntime | None = None) -> array:
-    """Pre-transpose ``(64,3,7,7,3)`` stem weights to contiguous ``(3,3,7,7,64)``."""
-    runtime = import_mlx() if mx is None else mx
-    if weight.shape == (3, 3, 7, 7, 64):
-        return runtime.contiguous(weight)
-    if weight.shape != (64, 3, 7, 7, 3):
-        raise ValueError(f"Expected conv1.weight shape (64,3,7,7,3), got {weight.shape}")
-    return runtime.contiguous(runtime.transpose(weight, (4, 1, 2, 3, 0)))
+def prepare_stem_weight(weight: array, *, mx: MlxRuntime) -> array:
+    """Transpose ``(64,3,7,7,3)`` stem weights to contiguous ``(3,3,7,7,64)``."""
+    return mx.contiguous(mx.transpose(weight, (4, 1, 2, 3, 0)))
 
 
 def stem_convolution(
     x: array,
     weight: array,
     *,
-    bn_alpha: array | None = None,
-    bn_beta: array | None = None,
-    fuse_bn_relu: bool = False,
-    d_start: int = 0,
-    d_stop: int | None = None,
-    mx: MlxRuntime | None = None,
+    bn_alpha: array,
+    bn_beta: array,
+    d_start: int,
+    d_stop: int,
+    mx: MlxRuntime,
 ) -> array:
-    """Apply the fixed 3x7x7 stem with stride (1,2,2) and padding (1,3,3).
+    """Apply the fixed 3x7x7 stem, its BatchNorm and ReLU to output depths d_start to d_stop.
 
-    The encoder supplies FP32 BDHWC (1 or 3 channels) input and either validated
-    ``(64,3,7,7,3)`` weights or pre-transposed ``(3,3,7,7,64)`` weights. Output is
+    The stride is (1,2,2) and the padding (1,3,3). ``x`` is FP32 ``(B,D,H,W,1)``;
+    its channel stands for the three equal channels of the upstream input.
+    ``weight`` comes from :func:`prepare_stem_weight`. Output is
     ``(B, d_stop - d_start, ceil(H/2), ceil(W/2), 64)``.
     """
-    runtime = import_mlx() if mx is None else mx
-    batch, depth, height, width, c_in = x.shape
-    if c_in not in (1, 3):
-        raise ValueError(f"Expected stem input with 1 or 3 channels, got {c_in}")
-    stop = depth if d_stop is None else d_stop
-    if not (0 <= d_start < stop <= depth):
-        raise ValueError(f"Invalid depth slab bounds [{d_start}, {stop}) for depth {depth}")
-    out_depth = stop - d_start
+    batch, depth, height, width, _ = x.shape
+    out_depth = d_stop - d_start
     out_height, out_width = (height + 1) // 2, (width + 1) // 2
-    prepared = (
-        weight if weight.shape == (3, 3, 7, 7, 64) else prepare_stem_weight(weight, mx=runtime)
-    )
-    if fuse_bn_relu:
-        if bn_alpha is None or bn_beta is None:
-            raise ValueError("fuse_bn_relu requires bn_alpha and bn_beta")
-        alpha_arr, beta_arr = bn_alpha, bn_beta
-    else:
-        alpha_arr, beta_arr = _dummy_bn_params()
     tiles_w = (out_width + 3) // 4
     tiles_h = (out_height + 3) // 4
     return _stem_kernel()(
-        inputs=[x, prepared, alpha_arr, beta_arr],
+        inputs=[x, weight, bn_alpha, bn_beta],
         template=[
             ("B", batch),
             ("D", depth),
@@ -166,14 +126,12 @@ def stem_convolution(
             ("W", width),
             ("OH", out_height),
             ("OW", out_width),
-            ("C_IN", c_in),
             ("D_START", d_start),
             ("OD_OUT", out_depth),
-            ("FUSE_BN_RELU", fuse_bn_relu),
         ],
         grid=(64 * tiles_w, 4 * tiles_h, batch * out_depth),
         threadgroup=(64, 4, 1),
         output_shapes=[(batch, out_depth, out_height, out_width, 64)],
-        output_dtypes=[runtime.float32],
-        stream=runtime.gpu,
+        output_dtypes=[mx.float32],
+        stream=mx.gpu,
     )[0]

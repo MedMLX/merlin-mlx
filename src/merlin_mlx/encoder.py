@@ -62,7 +62,11 @@ class ImageBackbone:
 
     Input: prepared FP32 (B,1,H,W,D). The convolutions see depth first, as
     upstream's permute to (B,C,D,H,W) does; every grid is channels last.
+    ``weights`` holds the FP32 tensors of ``expected_shapes``, as ``load_tensors``
+    returns them.
     """
+
+    _expected_shapes = staticmethod(expected_shapes)
 
     def __init__(
         self,
@@ -74,7 +78,9 @@ class ImageBackbone:
         mx = import_mlx()
         self._mx = mx
         self._nn = _nn()
-        expected = expected_shapes(profile)
+        # Direct construction bypasses load_tensors. The Metal stem indexes fixed
+        # channel and kernel dimensions, so check the mapping before packing it.
+        expected = self._expected_shapes(profile)
         if weights.keys() != expected.keys():
             raise ValueError(
                 f"Merlin tensor mismatch: missing={sorted(expected.keys() - weights.keys())}, "
@@ -86,7 +92,7 @@ class ImageBackbone:
                 raise ValueError(f"Expected {name} shape={shape}, dtype=float32")
         self.weights = dict(weights)
         self.profile = profile
-        # Precompute stem weight transpose, frozen BatchNorm scale/offset, pooling
+        # Precompute stem weight transpose, frozen BatchNorm scale/offset, stem pooling
         # layer, and NAX-packed 3x3x3 stride-1 weights once at load time.
         self._stem_weight = prepare_stem_weight(self.weights["conv1.weight"], mx=mx)
         self._bn_params: dict[str, tuple[array, array]] = {}
@@ -101,7 +107,6 @@ class ImageBackbone:
                 )
                 beta = self.weights[key + ".bias"] - self.weights[key + ".running_mean"] * alpha
                 self._bn_params[key] = (alpha, beta)
-        self._maxpool = self._nn.MaxPool3d(3, stride=2, padding=1)
         self._slab_maxpool = self._nn.MaxPool3d(3, stride=2, padding=(0, 1, 1))
         self._packed_conv2: dict[str, array] = {}
         self._zero_biases: dict[int, array] = {}
@@ -180,16 +185,6 @@ class ImageBackbone:
         x_in = self._mx.transpose(volume, (0, 4, 2, 3, 1))
         alpha, beta = self._bn_params["bn1"]
         depth = int(x_in.shape[1])
-        if depth < 32:
-            x = stem_convolution(
-                x_in,
-                self._stem_weight,
-                bn_alpha=alpha,
-                bn_beta=beta,
-                fuse_bn_relu=True,
-                mx=self._mx,
-            )
-            return self._maxpool(x)
         evaluate = self._mx.eval
         pooled_d = (depth + 1) // 2
         slabs: list[array] = []
@@ -203,7 +198,6 @@ class ImageBackbone:
                 self._stem_weight,
                 bn_alpha=alpha,
                 bn_beta=beta,
-                fuse_bn_relu=True,
                 d_start=z_lo,
                 d_stop=z_hi,
                 mx=self._mx,
@@ -287,30 +281,13 @@ class ImageEncoder(ImageBackbone):
     with the upstream leading axis. Spatial grids: (B,D,H,W,C), after each ResNet
     stage. Probabilities: (B,classes) sigmoid outputs of the classifier applied to
     the pooled features: 1,692 phenotypes or six five-year diseases, depending on
-    the checkpoint. The contrastive and text heads are not included.
+    the checkpoint. The contrastive and text heads are not included. ``weights``
+    also holds the tensors of ``classifier_shapes``.
     """
 
-    def __init__(
-        self,
-        weights: Mapping[str, array],
-        profile: Profile = DEFAULT_PROFILE,
-        *,
-        prepare_for_reuse: bool = True,
-    ) -> None:
-        head = classifier_shapes(profile)
-        expected = expected_shapes(profile) | head
-        if weights.keys() != expected.keys():
-            raise ValueError(
-                f"Merlin tensor mismatch: missing={sorted(expected.keys() - weights.keys())}, "
-                f"unexpected={sorted(weights.keys() - expected.keys())}"
-            )
-        backbone = {name: value for name, value in weights.items() if name not in head}
-        super().__init__(backbone, profile, prepare_for_reuse=prepare_for_reuse)
-        for name, shape in head.items():
-            value = weights[name]
-            if value.shape != shape or value.dtype != self._mx.float32:
-                raise ValueError(f"Expected {name} shape={shape}, dtype=float32")
-            self.weights[name] = value
+    @staticmethod
+    def _expected_shapes(profile: Profile) -> dict[str, tuple[int, ...]]:
+        return expected_shapes(profile) | classifier_shapes(profile)
 
     def encode(
         self, volume: array, *, intervention: Intervention | None = None,

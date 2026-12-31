@@ -78,7 +78,8 @@ def run(
     """Predict five-year disease onset from one CT or prepared tensor.
 
     Args:
-        input_path: Scalar 3D .nii or .nii.gz, or finite .npy in (B, 1, H, W, D) order.
+        input_path: Scalar 3D .nii or .nii.gz in HU, or a prepared float32 .npy in
+            (B, 1, H, W, D) order with HU -1000 to 1000 scaled to 0 to 1.
         output_dir: Directory outside the weights for predictions.json.
         metadata_path: Required only for NIfTI. JSON must establish CT, HU and mm
             (the header can establish mm). See merlin_mlx.prepare.prepare.

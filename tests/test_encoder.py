@@ -126,7 +126,7 @@ def test_seeded_checkpoint_conversion_and_native_graph_match_reference(tmp_path:
         {f"encode_image.i3_resnet.{k}": v for k, v in reference.state_dict().items()}, source
     )
     convert(source, bundle, profile)
-    image = torch.randn(1, 1, 20, 22, 24)
+    image = torch.rand(1, 1, 20, 22, 24)
     compare(reference, bundle, image)
     source, output = tmp_path / "input.npy", tmp_path / "output"
     np.save(source, image.numpy(), allow_pickle=False)
@@ -171,7 +171,7 @@ def test_seeded_five_year_checkpoint_and_runner_match_reference(tmp_path: Path) 
     # Upstream saves this checkpoint as the bare image-tower state dictionary.
     torch.save(reference.state_dict(), source)
     convert(source, bundle, Profile((1, 1, 1, 1)))
-    image = torch.randn(2, 1, 20, 22, 24)
+    image = torch.rand(2, 1, 20, 22, 24)
     compare(reference, bundle, image)
     source, output = tmp_path / "input.npy", tmp_path / "output"
     np.save(source, image.numpy(), allow_pickle=False)

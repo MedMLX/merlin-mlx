@@ -30,9 +30,9 @@ Extract a 2,048-value feature vector, four spatial feature grids and 1,692 pheno
 | `merlin` | 484 MB | 1.9 GB | One 224×224×160 CT per case with a shared encoder on an M5 Max |
 | `merlin-five-year` | 470 MB | 1.9 GB | One 224×224×160 CT per case with a shared encoder on an M5 Max |
 | `merlin-text` | 514 MB | 0.7 GB | Eight reports and prompts of up to 1,024 tokens scored against one CT on an M5 Max |
-| `merlin-report` | 14.2 GB | 16.0 GB | All 13 sections for one 224×224×160 CT on an M5 Max |
+| `merlin-report` | 14.2 GB | 15.2 GB | All 13 sections for one 224×224×160 CT with `load_model()` on an M5 Max |
 
-A single scan with the `merlin` or `merlin-five-year` `run()` peaked at 1.5 GB.
+A single scan with the `merlin` or `merlin-five-year` `run()` peaked at 1.5 GB, and with the `merlin-report` `run()` at 14.3 GB.
 
 ## Install
 
@@ -63,7 +63,7 @@ The [image encoder weights](https://huggingface.co/MedMLX/merlin) download on fi
 
 | Argument | Use |
 | :--- | :--- |
-| `input_path` | One scalar 3D `.nii` or `.nii.gz` file, or a finite float32 `.npy` tensor shaped `(B, 1, H, W, D)` |
+| `input_path` | One scalar 3D `.nii` or `.nii.gz` file, or a prepared float32 `.npy` tensor shaped `(B, 1, H, W, D)` with values from 0 to 1. Raw HU is refused. |
 | `metadata_path` | Required for NIfTI only. Supply a JSON file with `Modality` set to `CT` and `IntensityUnits` set to `HU`. Include `SpatialUnits` set to `mm` if the header omits units. |
 | `output_dir` | Directory for `features.npz`, `phenotypes.csv` and `features.json`, outside the weights directory |
 | `output_selection` | `"all"` saves the vector and four grids. `"pooled"` saves only the vector. Both save the phenotypes. |

@@ -86,10 +86,6 @@ constraint-dependencies = ["filelock>=4.3.0"]
 [tool.hatch.build.targets.wheel]
 packages = ["src/merlin_mlx"]
 
-[tool.hatch.build.targets.wheel.force-include]
-"THIRD_PARTY_NOTICES.md" = "merlin_mlx/THIRD_PARTY_NOTICES.md"
-"UPSTREAM_LICENSE" = "merlin_mlx/UPSTREAM_LICENSE"
-
 [tool.hatch.build.targets.sdist]
 only-include = [
   "src/merlin_mlx",
