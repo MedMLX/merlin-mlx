@@ -47,8 +47,9 @@ MODEL: ModelDeclaration = {
     # Peak across sequential NIfTI cases with a shared encoder on an M5 Max.
     "peak_memory_gb": 1.9,
     "summary": (
-        "Extract 2,048 CT features, optional grids and 1,692 phenotype probabilities "
-        "from NIfTI or prepared tensors."
+        "Extract features from 3D abdominal CT scans in NIfTI or prepared tensors. "
+        "Each scan yields a 2,048-dimensional embedding, 1,692 phenotype probabilities "
+        "and optional spatial grids."
     ),
     "input_requirements": CT_INPUTS,
     "example_arguments": {
