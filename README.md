@@ -179,7 +179,7 @@ medmlx run merlin-text 'text:=["cirrhosis","normal liver"]' features_path=featur
 medmlx run merlin-report input_path=ct.nii.gz metadata_path=ct.json output_dir=report
 ```
 
-With `medmlx` and `merlin-mlx` installed in the same Python environment, [start a supervised cohort](https://github.com/MedMLX/medmlx#readme) for per-case results and errors.
+With `medmlx` and `merlin-mlx` installed in the same Python environment, [start a supervised cohort](https://github.com/MedMLX/medmlx/blob/v0.17.0/docs/workflows.md#run-a-cohort) for per-case results and errors.
 
 ```python
 import medmlx
