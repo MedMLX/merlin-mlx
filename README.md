@@ -36,6 +36,9 @@ A single scan with the `merlin` or `merlin-five-year` `run()` peaked at 1.5 GB, 
 
 ## Install
 
+Use Python 3.13 or 3.14 on an Apple Silicon Mac with Metal. In a fresh project folder,
+create a virtual environment with [uv](https://docs.astral.sh/uv/getting-started/installation/).
+
 ```bash
 uv venv --python 3.13
 source .venv/bin/activate
@@ -167,18 +170,22 @@ See the [technical notes](https://github.com/MedMLX/merlin-mlx/blob/main/docs/te
 
 Follow the [MedMLX MCP setup guide](https://github.com/MedMLX/medmlx/blob/main/docs/mcp.md) to run `merlin`, `merlin-five-year`, `merlin-text` and `merlin-report` from an MCP client.
 
+For the CLI and MCP server, install the `vision` group in an isolated tool
+environment. Skip the install if you already have `medmlx[all,mcp]`.
+
 ```sh
-uv tool install --python 3.13 "medmlx[all,mcp]"
+uv tool install --python 3.13 "medmlx[vision,mcp]>=0.17.0"
+medmlx doctor merlin
+medmlx describe merlin
 ```
 
 Run these commands from the folder with your scan and metadata.
 
 ```sh
-medmlx describe merlin
-medmlx run merlin input_path=ct.nii.gz metadata_path=ct.json output_dir=features
-medmlx run merlin-five-year input_path=ct.nii.gz metadata_path=ct.json output_dir=risk
-medmlx run merlin-text 'text:=["cirrhosis","normal liver"]' features_path=features/features.npz output_dir=text
-medmlx run merlin-report input_path=ct.nii.gz metadata_path=ct.json output_dir=report
+medmlx run merlin input_path=ct.nii.gz metadata_path=ct.json output_dir=outputs/cli-features
+medmlx run merlin-five-year input_path=ct.nii.gz metadata_path=ct.json output_dir=outputs/cli-risk
+medmlx run merlin-text 'text:=["cirrhosis","normal liver"]' features_path=outputs/cli-features/features.npz output_dir=outputs/cli-text
+medmlx run merlin-report input_path=ct.nii.gz metadata_path=ct.json output_dir=outputs/cli-report
 ```
 
 With `medmlx` and `merlin-mlx` installed in the same Python environment, [start a supervised cohort](https://github.com/MedMLX/medmlx/blob/v0.17.0/docs/workflows.md#run-a-cohort) for per-case results and errors.
