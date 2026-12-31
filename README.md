@@ -79,7 +79,9 @@ The [image encoder weights](https://huggingface.co/MedMLX/merlin) download on fi
 - **Units** — Confirm CT and HU from acquisition records or dataset documentation. The loader applies the NIfTI slope and intercept.
 - **Phenotypes** — Merlin's classifier scores each [PheWAS phecode](https://github.com/StanfordMIMI/Merlin/blob/e1552df771367aa2589ec7dcfd3151dc91f8ce74/documentation/phenotypes.csv) from the pooled vector. Merlin learned them from diagnosis codes in the health record linked to each scan. Each probability is independent, so they do not sum to one.
 - **Preparation** — Merlin reorients to RAS, resamples to 1.5×1.5×3 mm, maps −1,000 to 1,000 HU onto [0, 1] with clipping, then pads with zeros and center-crops to 224×224×160.
-- **Return value** — `result["outputs"]` holds absolute file paths. `result["details"]` matches the JSON report.
+- **Return value** — `result["outputs"]` maps `features` to `features.npz`,
+  `phenotypes` to `phenotypes.csv` and `metadata` to `features.json`. All three
+  paths are absolute. `result["details"]` matches the JSON report.
 - **Errors** — Invalid inputs, conflicting geometry and output collisions raise `InvalidInputError`. Missing or incompatible weights raise `AssetNotReadyError`.
 
 ### Cohorts
