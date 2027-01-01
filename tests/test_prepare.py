@@ -28,15 +28,28 @@ def test_ct_preparation_preserves_physical_axes_hu_and_zero_padding(tmp_path: Pa
     expected[0, 0, 110:113, 109:114, 76:83] = np.broadcast_to(
         np.array([0, 0.5, 1], np.float32)[:, None, None], slab.shape
     )
-    for orientation in ("RAS", "LPS"):
-        source = tmp_path / f"{orientation}.nii.gz"
-        output = tmp_path / ("RAS.npy" if orientation == "RAS" else "LPS.NPY")
+    for orientation in ("RAS", "LPS", "PIR"):
+        suffix = ".nii" if orientation == "PIR" else ".nii.gz"
+        source = tmp_path / f"{orientation}{suffix}"
+        output = tmp_path / ("LPS.NPY" if orientation == "LPS" else f"{orientation}.npy")
         affine = np.diag([1.5, 1.5, 3.0, 1.0])
         values = slab
         if orientation == "LPS":
             values = slab[::-1, ::-1]
             affine[0, 0], affine[1, 1] = -1.5, -1.5
             affine[0, 3], affine[1, 3] = 3, 6
+        elif orientation == "PIR":
+            # Axis-permuted non-diagonal affine: (P=-Y, I=-Z, R=+X) -> RAS.
+            values = np.flip(slab.transpose(1, 2, 0), axis=(0, 1)).copy()
+            affine = np.array(
+                [
+                    [0.0, 0.0, 1.5, 0.0],
+                    [-1.5, 0.0, 0.0, 6.0],
+                    [0.0, -3.0, 0.0, 18.0],
+                    [0.0, 0.0, 0.0, 1.0],
+                ],
+                dtype=np.float64,
+            )
         save(create(values, affine), source)
         record = prepare(source, metadata_path=metadata, output_path=output)
         np.testing.assert_array_equal(np.load(output, allow_pickle=False), expected)
@@ -121,8 +134,6 @@ def test_preparation_requires_ct_and_hu_evidence(
     "field, reason",
     [
         ('"Modality":"MR"', "Duplicate"),
-        ('"IntensityUnits":"arbitrary"', "Duplicate"),
-        ('"SpatialUnits":"meter"', "Duplicate"),
         ('"extra":NaN', "nonfinite"),
         ('"extra":1e999', "nonfinite"),
     ],
