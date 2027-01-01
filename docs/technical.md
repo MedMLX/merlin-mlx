@@ -185,8 +185,9 @@ from distributions. Inputs to fetch first:
   `yikuan8/Clinical-Longformer` into `work/Clinical-Longformer`, at the
   revisions above.
 - **Report tests:** `resnet_gpt2_best_stanford_report_generation_average_mtl.pt`
-  into `models/`, and RadLLaMA-7b's `tokenizer.model`, `config.json` and
-  `generation_config.json` into `work/RadLLaMA-7b`, at the revisions above.
+  into `models/`, and RadLLaMA-7b's `tokenizer.model`, `tokenization_chexagent.py`,
+  `config.json` and `generation_config.json` into `work/RadLLaMA-7b`, at the
+  revisions above. The tests run `tokenization_chexagent.py`, as upstream does.
 
 CPU reference (Python 3.11, upstream lock versions):
 
@@ -233,10 +234,10 @@ uv pip install --python .venv/bin/python --group dev
 .venv/bin/python -m pyright --pythonpath .venv/bin/python
 .venv/bin/python -m merlin_mlx.convert models/released.pt \
   --tokenizer work/longformer-base-4096/tokenizer.json --output models/merlin-text-fp32
-.venv/bin/python -c "from transformers import LlamaTokenizerFast as T; T(
-  vocab_file='work/RadLLaMA-7b/tokenizer.model', legacy=False, add_bos_token=True,
-  add_eos_token=False, pad_token='<unk>', add_prefix_space=True, from_slow=True,
-  ).backend_tokenizer.save('work/radllama-tokenizer.json')"
+PYTHONPATH=tests MERLIN_REPORT_TOKENIZER=work/RadLLaMA-7b .venv/bin/python -c "
+from pathlib import Path
+from upstream_reference import write_report_tokenizer
+write_report_tokenizer(Path('work/radllama-tokenizer.json'))"
 .venv/bin/python -m merlin_mlx.convert \
   models/resnet_gpt2_best_stanford_report_generation_average_mtl.pt \
   --tokenizer work/radllama-tokenizer.json --dtype float32 --output models/merlin-report-fp32
@@ -541,9 +542,9 @@ adapter), four decoder shards with LoRA merged into the query and value weights 
 FP32 as peft's `merge` does (`W + (B @ A) * alpha / r`), and the given
 `tokenizer.json`. The shipped decoder is FP16 except its final norm and output
 projection, which stay FP32; `--dtype float32` keeps the whole decoder FP32. The
-`tokenizer.json` is RadLLaMA's `tokenizer.model` converted by transformers'
-`LlamaTokenizerFast` with `legacy=False`. All 13 prompts tokenize to the same IDs
-as the slow tokenizer, and decoding agrees.
+`tokenizer.json` is RadLLaMA's `tokenizer.model` converted to transformers'
+`LlamaTokenizerFast`, with merges ranked by SentencePiece score. All 13 prompts
+tokenize to the same IDs as the slow tokenizer, and decoding agrees.
 
 `tests/test_report.py` runs upstream `generate` unchanged with a narrow four-layer
 decoder at upstream's LoRA rank, a one-block-per-stage backbone and nonzero LoRA
