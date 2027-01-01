@@ -13,6 +13,7 @@ from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import TYPE_CHECKING, cast
+from unittest.mock import MagicMock
 
 import pytest
 import torch
@@ -101,32 +102,34 @@ def _report_folder() -> Path:
     return Path(folder)
 
 
-def _report_settings() -> dict[str, object]:
-    return {
-        "vocab_file": str(_report_folder() / "tokenizer.model"),
-        "legacy": False,
-        "add_bos_token": True,
-        "add_eos_token": False,
-        "pad_token": "<unk>",
-    }
-
-
 def report_tokenizer() -> object:
-    """RadLLaMA's tokenizer as upstream uses it.
+    """RadLLaMA's own CheXagentTokenizer, which upstream loads by name with remote code.
 
-    Upstream loads CheXagentTokenizer by name with remote code. Its encoding is
-    transformers' LlamaTokenizer with ``legacy=False``; its image-tag handling is
-    unused here. Its ``_decode`` drops ``skip_special_tokens``, so upstream text
-    keeps special tokens; the subclass reproduces that.
+    Its plotting and URL imports serve image tags, which reports never use, so
+    placeholders stand in for those packages while the file loads.
     """
-    transformers = importlib.import_module("transformers")
-    base_decode = cast(Callable[..., str], transformers.PreTrainedTokenizer._decode)
-
-    def decode(self: object, token_ids: object, *_args: object, **_kwargs: object) -> str:
-        return base_decode(self, token_ids)
-
-    chexagent = type("CheXagentTokenizer", (transformers.LlamaTokenizer,), {"_decode": decode})
-    return chexagent(**_report_settings())
+    path = _report_folder() / "tokenization_chexagent.py"
+    spec = importlib.util.spec_from_file_location("tokenization_chexagent", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Cannot load RadLLaMA's tokenizer from {path}")
+    module = importlib.util.module_from_spec(spec)
+    backends = ("matplotlib.backends", "matplotlib.backends.backend_agg")
+    plotting = ("matplotlib", "matplotlib.colors", "matplotlib.figure", *backends)
+    absent = [name for name in (*plotting, "requests") if name not in sys.modules]
+    sys.modules.update({name: MagicMock() for name in absent})
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        for name in absent:
+            del sys.modules[name]
+    chexagent = cast(Callable[..., object], module.CheXagentTokenizer)
+    return chexagent(
+        vocab_file=str(path.with_name("tokenizer.model")),
+        legacy=False,
+        add_bos_token=True,
+        add_eos_token=False,
+        pad_token="<unk>",
+    )
 
 
 def save_batch_settings(path: Path) -> None:
@@ -138,11 +141,28 @@ def save_batch_settings(path: Path) -> None:
 
 
 def write_report_tokenizer(destination: Path) -> None:
-    """Write the ``tokenizer.json`` the report bundle ships, converted from ``tokenizer.model``."""
+    """Write the ``tokenizer.json`` the report bundle ships, converted from ``tokenizer.model``.
+
+    Merges are ranked by SentencePiece score. transformers 5 ranks them by token
+    ID when it converts the file itself, which splits repeated spaces differently.
+    """
     transformers = importlib.import_module("transformers")
-    fast = transformers.LlamaTokenizerFast(
-        **_report_settings(), add_prefix_space=True, from_slow=True
+    utilities = importlib.import_module("transformers.tokenization_utils_base")
+    source = importlib.import_module("sentencepiece").SentencePieceProcessor(
+        model_file=str(_report_folder() / "tokenizer.model")
     )
+    pieces = [cast(str, source.id_to_piece(index)) for index in range(source.get_piece_size())]
+    vocab = {piece: index for index, piece in enumerate(pieces)}
+    scores = {piece: cast(float, source.get_score(index)) for index, piece in enumerate(pieces)}
+    fast = transformers.LlamaTokenizerFast(
+        vocab=vocab,
+        merges=utilities.generate_merges(vocab, scores),
+        add_bos_token=True,
+        add_eos_token=False,
+        pad_token="<unk>",
+        add_prefix_space=True,
+    )
+    fast.backend_tokenizer.model.unk_token = "<unk>"
     fast.backend_tokenizer.save(str(destination))
 
 
@@ -152,11 +172,12 @@ def build_report_reference(
     """Build upstream ``Clip3DForTextGeneration`` unchanged around local RadLLaMA parts.
 
     ``MERLIN_REPORT_TOKENIZER`` names a folder holding RadLLaMA-7b's
-    ``tokenizer.model``, ``config.json`` and ``generation_config.json``. Without a
-    profile the decoder parameters are empty, for ``load_state_dict(..., assign=True)``
-    with the released checkpoint. A profile gives fresh weights of its size; the
-    adapter then maps to the profile's width instead of 4,096. ``depths`` replaces
-    ResNet-152's stage depths in the image backbone.
+    ``tokenizer.model``, ``tokenization_chexagent.py``, ``config.json`` and
+    ``generation_config.json``. Without a profile the decoder parameters are empty,
+    for ``load_state_dict(..., assign=True)`` with the released checkpoint. A profile
+    gives fresh weights of its size; the adapter then maps to the profile's width
+    instead of 4,096. ``depths`` replaces ResNet-152's stage depths in the image
+    backbone.
     """
     folder = _report_folder()
     rrg = _upstream("inflate", "i3res", "radiology_report_generation")[
