@@ -1,5 +1,10 @@
 # Release notes
 
+## Unreleased
+
+- **Less memory for long texts.** `merlin-text` peaks at 0.64 GB instead of 1.21 GB for eight texts that include two long reports. The embeddings are identical.
+- **Safer checkpoint conversion.** The `convert` extra now installs PyTorch 2.14.1. Version 2.9.1 can run code hidden in an untrusted checkpoint (CVE-2026-24747). Converted weights are byte-identical for the image, text and five-year checkpoints.
+
 ## 0.2.2
 
 Adds 8-bit report generation, which cuts peak memory from 15.2 GB to 8.4 GB on an abdominal CT.

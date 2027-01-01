@@ -1,4 +1,9 @@
-"""Load the pinned Merlin modules without the checkpoint-downloading factory."""
+"""Load the pinned Merlin modules without the checkpoint-downloading factory.
+
+``tools/qualify.py reference`` imports this module in an environment without the port.
+"""
+
+from __future__ import annotations
 
 import importlib
 import importlib.util
@@ -7,15 +12,15 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 import pytest
 import torch
 from torch import nn
 
-from merlin_mlx.bundle import FIVE_YEAR_COUNT, PHENOTYPE_COUNT
-from merlin_mlx.report_generator import DecoderProfile
-from merlin_mlx.text_encoder import PAD_ID, TextProfile
+if TYPE_CHECKING:
+    from merlin_mlx.report_generator import DecoderProfile
+    from merlin_mlx.text_encoder import TextProfile
 
 
 def _upstream(*names: str) -> dict[str, ModuleType]:
@@ -68,7 +73,7 @@ def build_text_reference(profile: TextProfile) -> nn.Module:
         type_vocab_size=1,
         layer_norm_eps=1e-5,
         hidden_act="gelu",
-        pad_token_id=PAD_ID,
+        pad_token_id=1,
         bos_token_id=0,
         eos_token_id=2,
         sep_token_id=2,
@@ -222,20 +227,20 @@ def randomize_batch_norm(reference: nn.Module) -> None:
                 module.bias.uniform_(-0.1, 0.1)
 
 
-def build_reference(depths: tuple[int, ...], classes: int = PHENOTYPE_COUNT) -> nn.Module:
+def build_reference(depths: tuple[int, ...], classes: int = 1692) -> nn.Module:
     """Build the pinned I3ResNet with the phenotype (1,692) or five-year (6) classifier."""
     modules = _upstream("inflate", "i3res")
     torchvision = importlib.import_module("torchvision.models.resnet")
     resnet = cast(Callable[..., nn.Module], torchvision.ResNet)
     i3resnet = cast(Callable[..., nn.Module], modules["i3res"].I3ResNet)
-    if classes not in (PHENOTYPE_COUNT, FIVE_YEAR_COUNT):
+    tasks = {1692: "PhenotypeCls", 6: "FiveYearPred"}
+    if classes not in tasks:
         raise ValueError(f"Merlin has no {classes}-output classifier")
-    task = "PhenotypeCls" if classes == PHENOTYPE_COUNT else "FiveYearPred"
     reference = i3resnet(
         resnet(torchvision.Bottleneck, list(depths)),
         class_nb=classes,
         conv_class=True,
-        **{task: True},
+        **{tasks[classes]: True},
     )
     return reference.eval()
 

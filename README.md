@@ -66,7 +66,7 @@ The [image encoder weights](https://huggingface.co/MedMLX/merlin) download on fi
 
 | Argument | Use |
 | :--- | :--- |
-| `input_path` | One scalar 3D `.nii` or `.nii.gz` file, or a prepared float32 `.npy` tensor shaped `(B, 1, H, W, D)` with values from 0 to 1. Raw HU is refused. |
+| `input_path` | One scalar 3D `.nii` or `.nii.gz` file, or a prepared float32 `.npy` tensor shaped `(B, 1, H, W, D)` with values from 0 to 1. The unreleased development version refuses other values, such as raw HU. |
 | `metadata_path` | Required for NIfTI only. Supply a JSON file with `Modality` set to `CT` and `IntensityUnits` set to `HU`. Include `SpatialUnits` set to `mm` if the header omits units. |
 | `output_dir` | Directory for `features.npz`, `phenotypes.csv` and `features.json`, outside the weights directory |
 | `output_selection` | `"all"` saves the vector and four grids. `"pooled"` saves only the vector. Both save the phenotypes. |
@@ -203,7 +203,7 @@ with medmlx.start_cohort("merlin", preparation={}, cases=cases) as cohort:
         print(result.index, result.outputs if result.ok else result.error)
 ```
 
-For a single scan, pass the same arguments to `run_model` and track progress with `get_job`.
+From an MCP client, run a single scan by passing the same arguments to `run_model`, then track it with `get_job`.
 
 ## License
 

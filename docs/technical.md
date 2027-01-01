@@ -85,8 +85,9 @@ Shapes and outputs:
   acquisition or dataset metadata. Unknown NIfTI spatial units need an explicit
   millimeter declaration.
 - **Refused inputs:** conflicting units, uncoded or conflicting geometry, shear,
-  singular affines, nonfinite intensities and non-3D inputs. A prepared `.npy`
-  with values outside `[0,1]`, such as raw HU, is also refused.
+  singular affines, nonfinite intensities and non-3D inputs. The unreleased
+  development version also refuses a prepared `.npy` with values outside `[0,1]`,
+  such as raw HU.
 - **Direct NIfTI runs:** `features.json` holds geometry, version information
   and the transform sequence, plus only the CT, intensity and spatial unit
   fields from the source metadata.
@@ -200,8 +201,8 @@ work/oracle/bin/python tools/qualify.py reference \
   --data work/data --output work/reference --threads 8
 ```
 
-CUDA reference, the qualified comparison. It uses the port's pinned Torch 2.9.1
-and torchvision 0.24.1. PyTorch's official CUDA 13.0 index supplies Python 3.13
+CUDA reference, the qualified comparison. It uses Torch 2.9.1 and torchvision
+0.24.1, the versions behind the measurements below. PyTorch's official CUDA 13.0 index supplies Python 3.13
 Linux aarch64 wheels for both (see the
 [official version instructions](https://pytorch.org/get-started/previous-versions/)):
 
@@ -504,7 +505,9 @@ scores.
 | `HCC_063` | 1.97 × 10⁻⁷ | 6.11 × 10⁻⁷ | 0.547 | −0.223 |
 | `amos_0008` | 1.26 × 10⁻⁷ | 5.26 × 10⁻⁷ | −0.000 | 0.186 |
 
-Peak MLX memory for the eight texts and one scan was 0.72 GB.
+Peak MLX memory for the eight texts and one scan was 0.72 GB in 0.2.2 and is 0.59 GB
+in the unreleased development version. With two of the eight texts replaced by long
+reports of 646 and 1,024 tokens, the peak falls from 1.21 to 0.64 GB.
 
 ## Report generation
 
