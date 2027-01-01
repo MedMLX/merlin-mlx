@@ -20,7 +20,8 @@ from upstream_reference import build_text_reference, save_batch_settings
 
 from merlin_mlx import load_text_encoder, text
 from merlin_mlx.convert import convert_text
-from merlin_mlx.text_encoder import TextEncoder, TextProfile, read_tokenizer, text_shapes
+from merlin_mlx.text_encoder import TextEncoder, TextProfile, text_shapes
+from merlin_mlx.text_encoder import Tokenizer as TextTokenizer
 
 # The upstream demo report, a written HCC report, short prompts and two long
 # reports: one past the 257-token attention reach, one past the 1,024-token limit.
@@ -153,6 +154,9 @@ def test_seeded_text_bundle_and_runner_match_upstream(tmp_path: Path) -> None:
 
 def test_long_report_memory_does_not_grow_with_depth() -> None:
     """Upstream's 12 layers must not hold every layer's buffers for a 1,024-token report."""
+    from tokenizers import Tokenizer
+    from tokenizers.models import WordLevel
+
     evaluate = import_mlx().eval
     peaks: list[int] = []
     for layers in (2, 12):
@@ -164,7 +168,8 @@ def test_long_report_memory_does_not_grow_with_depth() -> None:
             key = re.sub(r"layer\.\d+", "layer.0", name)
             weights[name] = shared.setdefault(key, mx.full(shape, 1e-3))
         evaluate(shared)
-        encoder = TextEncoder(weights, profile, read_tokenizer(_tokenizer_file(), profile.vocab))
+        tokenizer = cast(TextTokenizer, Tokenizer(WordLevel({"<unk>": 0}, unk_token="<unk>")))
+        encoder = TextEncoder(weights, profile, tokenizer)
         before = mx.get_active_memory()
         mx.reset_peak_memory()
         evaluate(encoder.hidden_states([0] * profile.max_length))

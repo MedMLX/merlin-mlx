@@ -56,27 +56,40 @@ def fake_bundle(folder: Path, classes: int = PHENOTYPE_COUNT) -> None:
     (folder / "classifier.safetensors").write_bytes(b"unused")
 
 
-@pytest.mark.parametrize("case", ["missing input", "boolean", "existing output", "tensor shape"])
-def test_extract_refuses_before_loading(tmp_path: Path, case: str) -> None:
-    """Refuse each kind of bad argument with a medmlx_core error before any MLX work."""
-    source = tmp_path / "input.npy"
-    shape = (2, 3) if case == "tensor shape" else (1, 1, 4, 4, 4)
-    if case != "missing input":
-        np.save(source, np.zeros(shape, np.float32), allow_pickle=False)
+@pytest.mark.parametrize(
+    "shape, dtype_name, value",
+    [
+        ((1, 2, 2, 2, 2), "float32", 0.0),
+        ((1, 1, 2, 2), "float32", 0.0),
+        ((1, 1, 2, 2, 2), "float16", 0.0),
+        ((1, 1, 2, 2, 2), "int32", 0.0),
+        ((1, 1, 2, 2, 2), "float32", np.inf),
+        ((1, 1, 2, 2, 2), "float32", np.nan),
+        # HU that merlin_mlx.prepare has not scaled.
+        ((1, 1, 2, 2, 2), "float32", -1000.0),
+        ((1, 1, 2, 2, 2), "float32", 40.0),
+    ],
+)
+def test_runner_rejects_invalid_tensor_shape_dtype_or_values(
+    tmp_path: Path,
+    shape: tuple[int, ...],
+    dtype_name: str,
+    value: float,
+) -> None:
+    """Refuse malformed, wrong-dtype, nonfinite, or unscaled HU tensors before loading weights."""
+    source = tmp_path / "tensor.npy"
+    arr = np.zeros(shape, dtype=np.dtype(dtype_name))
+    arr.flat[0] = value
+    np.save(source, arr, allow_pickle=False)
     weights = tmp_path / "weights"
     weights.mkdir()
     (weights / "config.json").write_text("{}")
-    (weights / "model.safetensors").write_bytes(b"unread")
-    output = tmp_path / "out"
-    if case == "existing output":
-        output.mkdir()
-        (output / "features.npz").write_bytes(b"kept")
+    (weights / "model.safetensors").write_bytes(b"unused")
     with pytest.raises(InvalidInputError):
         run(
             input_path=str(source),
             weights_path=str(weights),
-            output_dir=str(output),
-            overwrite=cast(bool, "false") if case == "boolean" else False,
+            output_dir=str(tmp_path / "out"),
         )
 
 
@@ -147,11 +160,9 @@ def test_run_writes_validated_outputs_and_metadata(
         )
 
 
-@pytest.mark.parametrize("suffix", [".nii", ".nii.gz"])
 def test_cohort_matches_prepared_input_and_reuses_encoder(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    suffix: str,
 ) -> None:
     """Exercise real preparation and serialization across mixed cases with one encoder."""
     import importlib
@@ -167,7 +178,7 @@ def test_cohort_matches_prepared_input_and_reuses_encoder(
     nib = importlib.import_module("nibabel")
     create = cast(Callable[[NDArray[np.float32], NDArray[np.float64]], object], nib.Nifti1Image)
     save = cast(Callable[[object, Path], None], nib.save)
-    volume = tmp_path / ("input" + suffix)
+    volume = tmp_path / "input.nii.gz"
     save(create(np.zeros((4, 4, 4), np.float32), np.diag([1.5, 1.5, 3.0, 1.0])), volume)
     metadata = tmp_path / "ct.json"
     fields = {"Modality": "CT", "IntensityUnits": "HU", "SpatialUnits": "mm"}

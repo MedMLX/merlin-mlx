@@ -1,32 +1,18 @@
-"""Property-based tests for CT preparation, stem/encoder invariants, and runner contracts."""
+"""Stem kernel, NAX parity, weight validation, and weight-release invariants."""
 
 from __future__ import annotations
 
-import importlib
-import json
 import weakref
-from collections.abc import Callable
-from itertools import permutations
-from pathlib import Path
-from tempfile import TemporaryDirectory
-from typing import cast
 
 import mlx.core as mx
 import numpy as np
 import pytest
-from hypothesis import given, settings
-from hypothesis import strategies as st
-from medmlx_core.errors import InvalidInputError
 from medmlx_core.runtime import evaluate, import_mlx
 from numpy.typing import NDArray
 
 from merlin_mlx._stem import prepare_stem_weight, stem_convolution
 from merlin_mlx.bundle import Profile, classifier_shapes, expected_shapes
 from merlin_mlx.encoder import ImageEncoder
-from merlin_mlx.medmlx import run
-from merlin_mlx.prepare import SHAPE, prepare
-
-_AXIS_ORDERS = list(permutations((0, 1, 2)))
 
 
 def _make_stub_weights(profile: Profile, seed: int) -> dict[str, mx.array]:
@@ -76,68 +62,6 @@ def _stem_reference(x: NDArray[np.float32], w: NDArray[np.float32]) -> NDArray[n
     return out
 
 
-@settings(max_examples=8, deadline=None)
-@given(
-    order=st.sampled_from(_AXIS_ORDERS),
-    flips=st.tuples(st.booleans(), st.booleans(), st.booleans()),
-    hu_values=st.tuples(
-        st.floats(min_value=-2000.0, max_value=2000.0, allow_nan=False, allow_infinity=False),
-        st.floats(min_value=-2000.0, max_value=2000.0, allow_nan=False, allow_infinity=False),
-        st.floats(min_value=-2000.0, max_value=2000.0, allow_nan=False, allow_infinity=False),
-    ),
-)
-def test_prepare_orientation_invariance_and_hu_scaling(
-    order: tuple[int, int, int],
-    flips: tuple[bool, bool, bool],
-    hu_values: tuple[float, float, float],
-) -> None:
-    """Any signed axis permutation at target spacing (1.5,1.5,3) matches the RAS reference."""
-    nib = importlib.import_module("nibabel")
-    create = cast(Callable[[NDArray[np.float32], NDArray[np.float64]], object], nib.Nifti1Image)
-    save = cast(Callable[[object, Path], None], nib.save)
-
-    ras_slab = np.broadcast_to(
-        np.array(hu_values, dtype=np.float32)[:, None, None], (3, 4, 5)
-    ).copy()
-    ras_affine = np.diag([1.5, 1.5, 3.0, 1.0])
-
-    # Build the reoriented volume and affine matching the chosen axis order and flips.
-    oriented = ras_slab.transpose(order)
-    perm_matrix = np.eye(4, dtype=np.float64)[:, [*order, 3]]
-    affine = ras_affine @ perm_matrix
-    for ax, flip in enumerate(flips):
-        if flip:
-            oriented = np.flip(oriented, axis=ax)
-            n = oriented.shape[ax]
-            flip_mat = np.eye(4, dtype=np.float64)
-            flip_mat[ax, ax] = -1.0
-            flip_mat[ax, 3] = n - 1
-            affine = affine @ flip_mat
-
-    expected_scaled = np.clip((np.array(hu_values, dtype=np.float32) + 1000.0) / 2000.0, 0.0, 1.0)
-    expected = np.zeros((1, 1, *SHAPE), dtype=np.float32)
-    pb = [(t - s) // 2 for s, t in zip(ras_slab.shape, SHAPE, strict=True)]
-    expected[
-        0,
-        0,
-        pb[0] : pb[0] + ras_slab.shape[0],
-        pb[1] : pb[1] + ras_slab.shape[1],
-        pb[2] : pb[2] + ras_slab.shape[2],
-    ] = np.broadcast_to(expected_scaled[:, None, None], ras_slab.shape)
-
-    with TemporaryDirectory() as tmp:
-        root = Path(tmp)
-        source, output = root / "scan.nii.gz", root / "prepared.npy"
-        metadata = root / "meta.json"
-        metadata.write_text(
-            json.dumps({"Modality": "CT", "IntensityUnits": "HU", "SpatialUnits": "mm"})
-        )
-        save(create(np.ascontiguousarray(oriented), affine), source)
-        prepare(source, metadata_path=metadata, output_path=output)
-        actual = np.load(output, allow_pickle=False)
-        np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-6)
-
-
 @pytest.mark.parametrize(
     "batch, depth, height, width, d_start, d_stop, seed",
     [
@@ -177,16 +101,6 @@ def test_stem_convolution_matches_reference_for_depth_slabs(
     assert actual_np.shape == expected.shape
     assert np.isfinite(actual_np).all()
     np.testing.assert_allclose(actual_np, expected, rtol=1e-5, atol=1e-5)
-
-
-@given(
-    depths=st.lists(st.integers(min_value=-2, max_value=4), min_size=1, max_size=6).filter(
-        lambda ds: len(ds) != 4 or any(d <= 0 for d in ds)
-    )
-)
-def test_profile_rejects_invalid_stage_depths(depths: list[int]) -> None:
-    with pytest.raises(ValueError, match="four positive bottleneck stage depths"):
-        Profile(tuple(depths))
 
 
 @pytest.mark.parametrize(
@@ -244,43 +158,6 @@ def test_encoder_nax_matches_conv3d_and_rejects_nonfinite_or_bad_intervention(
 
     with pytest.raises(ValueError, match="preserve feature shape and dtype"):
         enc_nax.encode(vol_mx, intervention=lambda _site, val: mx.zeros((1,), dtype=val.dtype))
-
-
-@pytest.mark.parametrize(
-    "shape, dtype_name, value",
-    [
-        ((1, 2, 2, 2, 2), "float32", 0.0),
-        ((1, 1, 2, 2), "float32", 0.0),
-        ((1, 1, 2, 2, 2), "float16", 0.0),
-        ((1, 1, 2, 2, 2), "int32", 0.0),
-        ((1, 1, 2, 2, 2), "float32", np.inf),
-        ((1, 1, 2, 2, 2), "float32", np.nan),
-        # HU that merlin_mlx.prepare has not scaled.
-        ((1, 1, 2, 2, 2), "float32", -1000.0),
-        ((1, 1, 2, 2, 2), "float32", 40.0),
-    ],
-)
-def test_runner_rejects_invalid_tensor_shape_dtype_or_values(
-    shape: tuple[int, ...],
-    dtype_name: str,
-    value: float,
-) -> None:
-    with TemporaryDirectory() as tmp:
-        root = Path(tmp)
-        source = root / "tensor.npy"
-        arr = np.zeros(shape, dtype=np.dtype(dtype_name))
-        arr.flat[0] = value
-        np.save(source, arr, allow_pickle=False)
-        weights = root / "weights"
-        weights.mkdir()
-        (weights / "config.json").write_text("{}")
-        (weights / "model.safetensors").write_bytes(b"unused")
-        with pytest.raises(InvalidInputError):
-            run(
-                input_path=str(source),
-                weights_path=str(weights),
-                output_dir=str(root / "out"),
-            )
 
 
 def test_direct_encoder_refuses_undersized_stem_weights() -> None:

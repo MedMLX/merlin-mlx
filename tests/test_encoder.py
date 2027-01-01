@@ -55,39 +55,6 @@ def compare(reference: torch.nn.Module, bundle: Path, image: torch.Tensor) -> No
         handle.remove()
     native = load_encoder(bundle)
     baseline = native.encode(mx.array(image.numpy()))
-    if selected := os.environ.get("MERLIN_PARITY_RECEIPT"):
-        measurements: list[dict[str, object]] = []
-        for actual, expected in zip(
-            (baseline.pooled, *baseline.spatial, baseline.probabilities),
-            (wanted, *spatial, probabilities),
-            strict=True,
-        ):
-            values = np.asarray(actual, dtype=np.float32)
-            difference = values - expected
-            measurements.append(
-                {
-                    "shape": values.shape,
-                    "max_abs": float(np.max(np.abs(difference))),
-                    "normalized_l2": float(
-                        np.linalg.norm(difference.ravel()) / np.linalg.norm(expected.ravel())
-                    ),
-                }
-            )
-        receipt = Path(selected)
-        receipt.parent.mkdir(parents=True, exist_ok=True)
-        receipt.write_text(
-            json.dumps(
-                {
-                    "input_shape": list(image.shape),
-                    "dtype": "float32",
-                    "backend": "mlx.gpu",
-                    "reference": "torch.cpu",
-                    "measurements": measurements,
-                },
-                indent=2,
-            )
-            + "\n"
-        )
     assert baseline.pooled.shape == (1, image.shape[0], 2048)
     assert_features(baseline, (wanted, *spatial, probabilities))
     compact = native.encode(mx.array(image.numpy()), include_spatial=False)
