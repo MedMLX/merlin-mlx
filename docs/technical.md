@@ -85,9 +85,8 @@ Shapes and outputs:
   acquisition or dataset metadata. Unknown NIfTI spatial units need an explicit
   millimeter declaration.
 - **Refused inputs:** conflicting units, uncoded or conflicting geometry, shear,
-  singular affines, nonfinite intensities and non-3D inputs. The unreleased
-  development version also refuses a prepared `.npy` with values outside `[0,1]`,
-  such as raw HU.
+  singular affines, nonfinite intensities, non-3D inputs, and a prepared `.npy` with
+  values outside `[0,1]`, such as raw HU.
 - **Direct NIfTI runs:** `features.json` holds geometry, version information
   and the transform sequence, plus only the CT, intensity and spatial unit
   fields from the source metadata.
@@ -506,7 +505,7 @@ scores.
 | `amos_0008` | 1.26 × 10⁻⁷ | 5.26 × 10⁻⁷ | −0.000 | 0.186 |
 
 Peak MLX memory for the eight texts and one scan was 0.72 GB in 0.2.2 and is 0.59 GB
-in the unreleased development version. With two of the eight texts replaced by long
+in 0.3.0. With two of the eight texts replaced by long
 reports of 646 and 1,024 tokens, the peak falls from 1.21 to 0.64 GB.
 
 ## Report generation

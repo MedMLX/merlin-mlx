@@ -1,9 +1,16 @@
 # Release notes
 
-## Unreleased
+## 0.3.0
 
-- **Less memory for long texts.** `merlin-text` peaks at 0.64 GB instead of 1.21 GB for eight texts that include two long reports. The embeddings are identical.
-- **Safer checkpoint conversion.** The `convert` extra now installs PyTorch 2.14.1. Version 2.9.1 can run code hidden in an untrusted checkpoint (CVE-2026-24747). Converted weights are byte-identical for the image, text and five-year checkpoints.
+Merlin now rejects prepared tensors that still contain raw Hounsfield units. Supply a preprocessed tensor or pass a NIfTI scan with its CT metadata. The package now supports MLX 0.33.
+
+### Highlights
+
+- **Less memory for long reports.** `merlin-text` peaks at 0.64 GB instead of 1.21 GB for eight texts that include two long reports, measured on an M5 Max. The embeddings are identical.
+
+### Upgrade notes
+
+- **Update PyTorch before converting checkpoints.** The `convert` extra now installs PyTorch 2.14.1. Version 2.9.1 can run code hidden in an untrusted checkpoint (CVE-2026-24747).
 
 ## 0.2.2
 

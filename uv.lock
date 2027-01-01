@@ -290,7 +290,7 @@ nifti = [
 
 [[package]]
 name = "merlin-mlx"
-version = "0.2.2"
+version = "0.3.0"
 source = { editable = "." }
 dependencies = [
     { name = "medmlx-core", extra = ["nifti"] },

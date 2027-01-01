@@ -42,7 +42,7 @@ create a virtual environment with [uv](https://docs.astral.sh/uv/getting-started
 ```bash
 uv venv --python 3.13
 source .venv/bin/activate
-uv pip install "merlin-mlx>=0.2.2"
+uv pip install "merlin-mlx>=0.3.0"
 ```
 
 ## Run
@@ -66,7 +66,7 @@ The [image encoder weights](https://huggingface.co/MedMLX/merlin) download on fi
 
 | Argument | Use |
 | :--- | :--- |
-| `input_path` | One scalar 3D `.nii` or `.nii.gz` file, or a prepared float32 `.npy` tensor shaped `(B, 1, H, W, D)` with values from 0 to 1. The unreleased development version refuses other values, such as raw HU. |
+| `input_path` | One scalar 3D `.nii` or `.nii.gz` file, or a prepared float32 `.npy` tensor shaped `(B, 1, H, W, D)` with values from 0 to 1. Other values, such as raw HU, are refused. |
 | `metadata_path` | Required for NIfTI only. Supply a JSON file with `Modality` set to `CT` and `IntensityUnits` set to `HU`. Include `SpatialUnits` set to `mm` if the header omits units. |
 | `output_dir` | Directory for `features.npz`, `phenotypes.csv` and `features.json`, outside the weights directory |
 | `output_selection` | `"all"` saves the vector and four grids. `"pooled"` saves only the vector. Both save the phenotypes. |
@@ -174,7 +174,7 @@ For the CLI and MCP server, install the `vision` group in an isolated tool
 environment. Skip the install if you already have `medmlx[all,mcp]`.
 
 ```sh
-uv tool install --python 3.13 "medmlx[vision,mcp]>=0.17.0"
+uv tool install --python 3.13 "medmlx[vision,mcp]>=0.18.0"
 medmlx doctor merlin
 medmlx describe merlin
 ```
