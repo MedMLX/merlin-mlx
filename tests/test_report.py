@@ -98,7 +98,7 @@ def test_seeded_report_bundle_and_runner_match_upstream(
     np.save(prepared, volume)
 
     result = report.run(
-        input_path=str(prepared),
+        image_path=str(prepared),
         organ_systems=ORGANS,
         weights_path=str(bundle),
         output_dir=str(tmp_path / "a"),
@@ -122,7 +122,7 @@ def test_seeded_report_bundle_and_runner_match_upstream(
     save_batch_settings(bundle / "tokenizer.json")
     with report.load_model(weights_path=str(bundle)) as model:
         again = model.run(
-            input_path=str(prepared), organ_systems=ORGANS, output_dir=str(tmp_path / "b")
+            image_path=str(prepared), organ_systems=ORGANS, output_dir=str(tmp_path / "b")
         )
     assert again["details"]["reports"] == result["details"]["reports"]
 
@@ -170,7 +170,7 @@ def test_report_rejects_nonfinite_generation(
     output = tmp_path / "report"
     with pytest.raises(ModelExecutionError, match="nonfinite"):
         report.run(
-            input_path=str(prepared),
+            image_path=str(prepared),
             organ_systems=["liver"],
             weights_path=str(bundle),
             output_dir=str(output),
@@ -229,7 +229,7 @@ def test_eight_bit_report_matches_between_run_and_cohort(
     assert len(load_report_generator(bundle, quantize="8bit").quantized_weights) == 7 * 4
 
     result = report.run(
-        input_path=str(prepared),
+        image_path=str(prepared),
         organ_systems=ORGANS,
         weights_path=str(bundle),
         output_dir=str(tmp_path / "a"),
@@ -239,6 +239,6 @@ def test_eight_bit_report_matches_between_run_and_cohort(
     assert result["details"]["quantize"] == "8bit"
     with report.load_model(weights_path=str(bundle), quantize="8bit") as model:
         again = model.run(
-            input_path=str(prepared), organ_systems=ORGANS, output_dir=str(tmp_path / "b")
+            image_path=str(prepared), organ_systems=ORGANS, output_dir=str(tmp_path / "b")
         )
     assert again["details"]["reports"] == result["details"]["reports"]

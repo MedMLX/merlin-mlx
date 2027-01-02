@@ -600,7 +600,7 @@ the same scan. From the project root, run the following commands.
 
 ```sh
 python -m merlin_mlx.prepare work/data/s1366/ct.nii.gz --metadata work/ct.json --output work/s1366.npy
-python -c 'from merlin_mlx import run; run(input_path="work/s1366.npy", output_dir="work/features")'
+python -c 'from merlin_mlx import run; run(image_path="work/s1366.npy", output_dir="work/features")'
 uv run --script docs/render.py work/s1366.npy work/features/features.npz work/figures
 ```
 

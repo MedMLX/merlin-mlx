@@ -47,7 +47,7 @@ MODEL: ModelDeclaration = {
     ),
     "input_requirements": CT_INPUTS,
     "example_arguments": {
-        "input_path": "ct.nii.gz",
+        "image_path": "ct.nii.gz",
         "metadata_path": "ct.json",
         "output_dir": "merlin_five_year_out",
     },
@@ -59,17 +59,17 @@ OUTPUT_NAMES = {"predictions": "predictions.json"}
 
 def validate_arguments(
     *,
-    input_path: str,
+    image_path: str,
     metadata_path: str | None = None,
     **_: object,
 ) -> None:
     """Check input suffix and NIfTI metadata requirement without reading files."""
-    validate_input(input_path, metadata_path)
+    validate_input(image_path, metadata_path)
 
 
 def run(
     *,
-    input_path: str,
+    image_path: str,
     output_dir: str,
     metadata_path: str | None = None,
     weights_path: str | None = None,
@@ -78,7 +78,7 @@ def run(
     """Predict five-year disease onset from one CT or prepared tensor.
 
     Args:
-        input_path: Scalar 3D .nii or .nii.gz in HU, or a prepared float32 .npy in
+        image_path: Scalar 3D .nii or .nii.gz in HU, or a prepared float32 .npy in
             (B, 1, H, W, D) order with HU -1000 to 1000 scaled to 0 to 1.
         output_dir: Directory outside the weights for predictions.json.
         metadata_path: Required only for NIfTI. JSON must establish CT, HU and mm
@@ -91,7 +91,7 @@ def run(
         probability per disease and scan, in upstream order, and, for NIfTI, the
         transforms applied in memory.
     """
-    case = read_case(input_path, metadata_path, output_dir, overwrite, OUTPUT_NAMES)
+    case = read_case(image_path, metadata_path, output_dir, overwrite, OUTPUT_NAMES)
     folder = checkpoint(MODEL_ID, weights_path)
     check_output(case.targets, folder)
     encoder: ImageEncoder | None = load(MODEL_ID, folder, FIVE_YEAR_COUNT, reuse=False)
@@ -115,13 +115,13 @@ class FiveYearModel(Session["ImageEncoder"]):
     def run(
         self,
         *,
-        input_path: str,
+        image_path: str,
         output_dir: str,
         metadata_path: str | None = None,
         overwrite: bool = False,
     ) -> RunResult:
         """Use the same inputs and outputs as run(), with the cohort's fixed weights."""
-        case = read_case(input_path, metadata_path, output_dir, overwrite, OUTPUT_NAMES)
+        case = read_case(image_path, metadata_path, output_dir, overwrite, OUTPUT_NAMES)
         folder, encoder = self._prepare(case.targets)
         return _predict(case, folder, encoder)
 

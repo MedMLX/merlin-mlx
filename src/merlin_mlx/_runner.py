@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 
 type RunResult = _RunResult[dict[str, object]]
 
-CT_INPUTS: list[InputOption] = [{"images": {"input_path": {"modality": "CT", "units": "HU"}}}]
+CT_INPUTS: list[InputOption] = [{"images": {"image_path": {"modality": "CT", "units": "HU"}}}]
 
 # Each bundle's configuration comes first.
 IMAGE_FILES = ("config.json", "model.safetensors", "classifier.safetensors")
@@ -45,9 +45,9 @@ class Case:
     targets: dict[str, Path]
 
 
-def validate_input(input_path: str | Path, metadata_path: str | Path | None) -> None:
+def validate_input(image_path: str | Path, metadata_path: str | Path | None) -> None:
     """Check the CT and sidecar pairing without reading files."""
-    source = Path(input_path)
+    source = Path(image_path)
     if isinstance(metadata_path, str) and not metadata_path.strip():
         raise InvalidInputError("metadata_path must be a nonempty path")
     # The hub converts DICOM directories to NIfTI after checking arguments.
@@ -62,16 +62,16 @@ def validate_input(input_path: str | Path, metadata_path: str | Path | None) -> 
 
 
 def read_case(
-    input_path: str,
+    image_path: str,
     metadata_path: str | None,
     output_dir: str,
     overwrite: bool,
     names: Mapping[str, str],
 ) -> Case:
     """Check the input and output paths, then read or prepare the CT tensor."""
-    source = input_file("input_path", input_path).absolute()
+    source = input_file("image_path", image_path).absolute()
     if not source.name.lower().endswith((".nii", ".nii.gz", ".npy")):
-        raise InvalidInputError("input_path must be .nii, .nii.gz or a prepared .npy tensor")
+        raise InvalidInputError("image_path must be .nii, .nii.gz or a prepared .npy tensor")
     validate_input(source, metadata_path)
     sidecar = input_file("metadata_path", metadata_path) if metadata_path is not None else None
     targets = output_targets(
@@ -272,21 +272,21 @@ def _read_tensor(source: Path) -> NDArray[np.float32]:
                 # np.load stops at the first array even if more scans were appended.
                 raise ValueError("expected one tensor with all scans on the batch axis")
     except (OSError, ValueError, EOFError, BadZipFile) as error:
-        raise InvalidInputError(f"input_path is not a readable .npy tensor: {error}") from error
+        raise InvalidInputError(f"image_path is not a readable .npy tensor: {error}") from error
     if not isinstance(loaded, np.ndarray):
-        raise InvalidInputError("input_path must hold one float32 NumPy tensor")
+        raise InvalidInputError("image_path must hold one float32 NumPy tensor")
     array = cast(NDArray[np.generic], loaded)
     if array.dtype != np.float32:
-        raise InvalidInputError(f"input_path must be float32, got {array.dtype}")
+        raise InvalidInputError(f"image_path must be float32, got {array.dtype}")
     if array.ndim != 5 or array.shape[1] != 1 or min(array.shape) <= 0:
-        raise InvalidInputError(f"input_path must be shaped (B, 1, H, W, D), got {array.shape}")
+        raise InvalidInputError(f"image_path must be shaped (B, 1, H, W, D), got {array.shape}")
     data = cast(NDArray[np.float32], array)
     low, high = float(data.min()), float(data.max())
     if not math.isfinite(low) or not math.isfinite(high):
-        raise InvalidInputError("input_path contains nonfinite values")
+        raise InvalidInputError("image_path contains nonfinite values")
     if low < 0 or high > 1:
         raise InvalidInputError(
-            f"input_path values must be between 0 and 1, got {low:g} to {high:g}. "
+            f"image_path values must be between 0 and 1, got {low:g} to {high:g}. "
             "Pass the CT as NIfTI or prepare it with python -m merlin_mlx.prepare"
         )
     return data

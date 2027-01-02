@@ -53,7 +53,7 @@ MODEL: ModelDeclaration = {
     ),
     "input_requirements": CT_INPUTS,
     "example_arguments": {
-        "input_path": "ct.nii.gz",
+        "image_path": "ct.nii.gz",
         "metadata_path": "ct.json",
         "output_dir": "merlin_out",
     },
@@ -78,30 +78,30 @@ def _validate_selection(output_selection: object) -> None:
 
 def validate_arguments(
     *,
-    input_path: str,
+    image_path: str,
     metadata_path: str | None = None,
     output_selection: object = "all",
     **_: object,
 ) -> None:
     """Check Merlin encoder options and input pairing without reading files."""
     _validate_selection(output_selection)
-    validate_input(input_path, metadata_path)
+    validate_input(image_path, metadata_path)
 
 
 def _case(
-    input_path: str,
+    image_path: str,
     metadata_path: str | None,
     output_dir: str,
     overwrite: bool,
     output_selection: Selection,
 ) -> Case:
     _validate_selection(output_selection)
-    return read_case(input_path, metadata_path, output_dir, overwrite, OUTPUT_NAMES)
+    return read_case(image_path, metadata_path, output_dir, overwrite, OUTPUT_NAMES)
 
 
 def run(
     *,
-    input_path: str,
+    image_path: str,
     output_dir: str,
     metadata_path: str | None = None,
     weights_path: str | None = None,
@@ -111,7 +111,7 @@ def run(
     """Extract features and phenotype probabilities from one CT or prepared tensor.
 
     Args:
-        input_path: Scalar 3D .nii or .nii.gz in HU, or a prepared float32 .npy in
+        image_path: Scalar 3D .nii or .nii.gz in HU, or a prepared float32 .npy in
             (B, 1, H, W, D) order with HU -1000 to 1000 scaled to 0 to 1.
         output_dir: Directory outside the weights for features.npz, phenotypes.csv and
             features.json.
@@ -126,7 +126,7 @@ def run(
         Absolute output paths, artifacts and the JSON report, including grid layouts,
         the top phenotypes and, for NIfTI, the transforms applied in memory.
     """
-    case = _case(input_path, metadata_path, output_dir, overwrite, output_selection)
+    case = _case(image_path, metadata_path, output_dir, overwrite, output_selection)
     folder = checkpoint(MODEL_ID, weights_path)
     check_output(case.targets, folder)
     encoder: ImageEncoder | None = load(MODEL_ID, folder, PHENOTYPE_COUNT, reuse=False)
@@ -150,14 +150,14 @@ class MerlinModel(Session["ImageEncoder"]):
     def run(
         self,
         *,
-        input_path: str,
+        image_path: str,
         output_dir: str,
         metadata_path: str | None = None,
         overwrite: bool = False,
         output_selection: Literal["all", "pooled"] = "all",
     ) -> RunResult:
         """Use the same inputs and outputs as run(), with the cohort's fixed weights."""
-        case = _case(input_path, metadata_path, output_dir, overwrite, output_selection)
+        case = _case(image_path, metadata_path, output_dir, overwrite, output_selection)
         folder, encoder = self._prepare(case.targets)
         return _extract(case, output_selection, folder, encoder)
 
