@@ -97,7 +97,7 @@ def test_seeded_checkpoint_conversion_and_native_graph_match_reference(tmp_path:
     compare(reference, bundle, image)
     source, output = tmp_path / "input.npy", tmp_path / "output"
     np.save(source, image.numpy(), allow_pickle=False)
-    result = run(input_path=str(source), weights_path=str(bundle), output_dir=str(output))
+    result = run(image_path=str(source), weights_path=str(bundle), output_dir=str(output))
     metadata = json.loads((output / "features.json").read_text())
     assert result == {
         "outputs": {
@@ -142,7 +142,7 @@ def test_seeded_five_year_checkpoint_and_runner_match_reference(tmp_path: Path) 
     compare(reference, bundle, image)
     source, output = tmp_path / "input.npy", tmp_path / "output"
     np.save(source, image.numpy(), allow_pickle=False)
-    result = five_year.run(input_path=str(source), weights_path=str(bundle), output_dir=str(output))
+    result = five_year.run(image_path=str(source), weights_path=str(bundle), output_dir=str(output))
     report = json.loads((output / "predictions.json").read_text())
     assert result == {
         "outputs": {"predictions": str(output / "predictions.json")},

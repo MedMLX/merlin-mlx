@@ -24,14 +24,14 @@ def test_report_rejects_unsupported_quantize_before_loading(
     bad = cast(report.Quantize, bad_quantize)
     with pytest.raises(InvalidInputError, match="quantize"):
         report.validate_arguments(
-            input_path="ct.nii.gz",
+            image_path="ct.nii.gz",
             metadata_path="ct.json",
             output_dir=str(tmp_path / "out"),
             quantize=bad,
         )
     with pytest.raises(InvalidInputError, match="quantize"):
         report.run(
-            input_path=str(tmp_path / "absent.nii.gz"),
+            image_path=str(tmp_path / "absent.nii.gz"),
             metadata_path=str(tmp_path / "absent.json"),
             output_dir=str(tmp_path / "out"),
             quantize=bad,
@@ -87,7 +87,7 @@ def test_runner_rejects_invalid_tensor_shape_dtype_or_values(
     (weights / "model.safetensors").write_bytes(b"unused")
     with pytest.raises(InvalidInputError):
         run(
-            input_path=str(source),
+            image_path=str(source),
             weights_path=str(weights),
             output_dir=str(tmp_path / "out"),
         )
@@ -130,7 +130,7 @@ def test_run_writes_validated_outputs_and_metadata(
     (output / "features.npz").symlink_to(previous)
     (output / "phenotypes.csv").symlink_to(tmp_path / "earlier.csv")
     result = run(
-        input_path=str(source), weights_path=str(phenotypes), output_dir=str(output), overwrite=True
+        image_path=str(source), weights_path=str(phenotypes), output_dir=str(output), overwrite=True
     )
     assert previous.read_bytes() == b"earlier scan"
     for role in ("features", "phenotypes"):
@@ -145,7 +145,7 @@ def test_run_writes_validated_outputs_and_metadata(
     assert (output / "phenotypes.csv").is_file()
     assert json.loads((output / "features.json").read_text()) == result["details"]
     output = tmp_path / "risk"
-    result = five_year.run(input_path=str(source), weights_path=str(risk), output_dir=str(output))
+    result = five_year.run(image_path=str(source), weights_path=str(risk), output_dir=str(output))
     _, artifacts = validate_outputs(result)
     assert {role: item["kind"] for role, item in artifacts.items()} == {
         "predictions": "class_label"
@@ -153,10 +153,10 @@ def test_run_writes_validated_outputs_and_metadata(
     assert json.loads((output / "predictions.json").read_text()) == result["details"]
     # Each runner refuses the other model's bundle before reading its weights.
     with pytest.raises(AssetNotReadyError, match="6 outputs"):
-        run(input_path=str(source), weights_path=str(risk), output_dir=str(tmp_path / "a"))
+        run(image_path=str(source), weights_path=str(risk), output_dir=str(tmp_path / "a"))
     with pytest.raises(AssetNotReadyError, match="1692 outputs"):
         five_year.run(
-            input_path=str(source), weights_path=str(phenotypes), output_dir=str(tmp_path / "b")
+            image_path=str(source), weights_path=str(phenotypes), output_dir=str(tmp_path / "b")
         )
 
 
@@ -202,7 +202,7 @@ def test_cohort_matches_prepared_input_and_reuses_encoder(
 
     monkeypatch.setattr(merlin_mlx, "load_encoder", load_encoder)
     direct = merlin_mlx.run(
-        input_path=str(volume),
+        image_path=str(volume),
         metadata_path=str(metadata),
         weights_path=str(bundle),
         output_dir=str(tmp_path / "direct"),
@@ -218,18 +218,18 @@ def test_cohort_matches_prepared_input_and_reuses_encoder(
     with merlin_mlx.load_model(weights_path=str(bundle)) as model:
         with pytest.raises(InvalidInputError):
             model.run(
-                input_path=str(volume),
+                image_path=str(volume),
                 metadata_path=str(metadata),
                 output_dir=str(tmp_path / "direct"),
             )
         assert loads == [False]
         first = model.run(
-            input_path=str(volume),
+            image_path=str(volume),
             metadata_path=str(metadata),
             output_dir=str(tmp_path / "first"),
             output_selection="pooled",
         )
-        second = model.run(input_path=str(prepared), output_dir=str(tmp_path / "second"))
+        second = model.run(image_path=str(prepared), output_dir=str(tmp_path / "second"))
         assert loads == [False, True]
         assert "preparation" not in second["details"]
         assert first["details"]["arrays"] == {"pooled": {"shape": [1, 1, 1], "layout": "1BC"}}
@@ -246,10 +246,10 @@ def test_cohort_matches_prepared_input_and_reuses_encoder(
                 np.testing.assert_array_equal(full[name], baseline[name])
         (bundle / "config.json").write_text('{"changed":true}')
         with pytest.raises(AssetNotReadyError, match="changed"):
-            model.run(input_path=str(prepared), output_dir=str(tmp_path / "changed"))
+            model.run(image_path=str(prepared), output_dir=str(tmp_path / "changed"))
     model.close()
     with pytest.raises(RuntimeError, match="closed"):
-        model.run(input_path=str(prepared), output_dir=str(tmp_path / "closed"))
+        model.run(image_path=str(prepared), output_dir=str(tmp_path / "closed"))
 
 
 def test_rejects_invalid_direct_arguments_before_weight_download(tmp_path: Path) -> None:
@@ -259,14 +259,14 @@ def test_rejects_invalid_direct_arguments_before_weight_download(tmp_path: Path)
     metadata = tmp_path / "features.json"
     metadata.write_text("[]")
     with pytest.raises(InvalidInputError, match="metadata_path"):
-        run(input_path=str(source), output_dir=str(output))
+        run(image_path=str(source), output_dir=str(output))
     with pytest.raises(InvalidInputError, match="metadata object"):
-        run(input_path=str(source), output_dir=str(output), metadata_path=str(metadata))
+        run(image_path=str(source), output_dir=str(output), metadata_path=str(metadata))
     with pytest.raises(InvalidInputError, match="output_selection"):
-        run(input_path=str(source), output_dir=str(output), output_selection=cast(Selection, "bad"))
+        run(image_path=str(source), output_dir=str(output), output_selection=cast(Selection, "bad"))
     with pytest.raises(InvalidInputError, match="input"):
         run(
-            input_path=str(source),
+            image_path=str(source),
             output_dir=str(tmp_path),
             metadata_path=str(metadata),
             overwrite=True,
@@ -274,11 +274,11 @@ def test_rejects_invalid_direct_arguments_before_weight_download(tmp_path: Path)
     assert metadata.read_text() == "[]"
     metadata.write_text('{"Modality":"CT","IntensityUnits":"HU","SpatialUnits":"mm"}')
     with pytest.raises(InvalidInputError, match="NIfTI"):
-        run(input_path=str(source), output_dir=str(output), metadata_path=str(metadata))
+        run(image_path=str(source), output_dir=str(output), metadata_path=str(metadata))
     prepared = tmp_path / "input.npy"
     np.save(prepared, np.zeros((1, 1, 4, 4, 4), np.float32))
     with pytest.raises(InvalidInputError, match="metadata_path"):
-        run(input_path=str(prepared), output_dir=str(output), metadata_path=str(metadata))
+        run(image_path=str(prepared), output_dir=str(output), metadata_path=str(metadata))
     assert not output.exists()
 
 
@@ -290,7 +290,7 @@ def test_reject_concatenated_scan_tensors(tmp_path: Path) -> None:
             np.save(stream, np.full((1, 1, 4, 4, 4), value, np.float32), allow_pickle=False)
     with pytest.raises(InvalidInputError, match="one"):
         run(
-            input_path=str(source),
+            image_path=str(source),
             output_dir=str(tmp_path / "out"),
             weights_path=str(tmp_path / "absent"),
         )
@@ -312,10 +312,10 @@ def test_overwrite_protects_linked_checkpoint(tmp_path: Path, reuse: bool) -> No
     with pytest.raises(InvalidInputError, match="weights"):
         if reuse:
             with load_model(weights_path=str(weights)) as model:
-                model.run(input_path=str(source), output_dir=str(output), overwrite=True)
+                model.run(image_path=str(source), output_dir=str(output), overwrite=True)
         else:
             run(
-                input_path=str(source),
+                image_path=str(source),
                 weights_path=str(weights),
                 output_dir=str(output),
                 overwrite=True,
@@ -326,9 +326,9 @@ def test_overwrite_protects_linked_checkpoint(tmp_path: Path, reuse: bool) -> No
 def test_reject_damaged_archive_as_prepared_tensor(tmp_path: Path) -> None:
     source = tmp_path / "input.npy"
     source.write_bytes(b"PK\x03\x04broken")
-    with pytest.raises(InvalidInputError, match="input_path"):
+    with pytest.raises(InvalidInputError, match="image_path"):
         run(
-            input_path=str(source),
+            image_path=str(source),
             output_dir=str(tmp_path / "out"),
             weights_path=str(tmp_path / "absent"),
         )
@@ -395,7 +395,7 @@ def test_report_refuses_organ_systems_before_loading(tmp_path: Path, organ_syste
     output = tmp_path / "out"
     with pytest.raises(InvalidInputError, match="organ_systems"):
         report.run(
-            input_path=str(tmp_path / "absent.nii.gz"),
+            image_path=str(tmp_path / "absent.nii.gz"),
             organ_systems=cast(list[str], organ_systems),
             weights_path=str(tmp_path / "absent"),
             output_dir=str(output),
@@ -457,7 +457,7 @@ def test_malformed_language_bundle_is_an_asset_error(
             source = tmp_path / "ct.npy"
             np.save(source, np.zeros((1, 1, 4, 4, 4), np.float32), allow_pickle=False)
             report.run(
-                input_path=str(source), weights_path=str(weights), output_dir=str(output)
+                image_path=str(source), weights_path=str(weights), output_dir=str(output)
             )
     assert not output.exists()
 

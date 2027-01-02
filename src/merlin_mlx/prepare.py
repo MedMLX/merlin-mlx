@@ -69,7 +69,7 @@ def pad_and_center_crop(
 
 
 def prepare(
-    input_path: str | Path,
+    image_path: str | Path,
     *,
     metadata_path: str | Path,
     output_path: str | Path,
@@ -86,12 +86,12 @@ def prepare(
     by its loader, and ``medmlx_core`` reproduces MONAI's RAS orientation,
     bilinear spacing, HU scaling, zero padding, and center cropping.
     """
-    source = Path(input_path).expanduser().resolve()
+    source = Path(image_path).expanduser().resolve()
     metadata_file = Path(metadata_path).expanduser().resolve()
     output = Path(output_path).expanduser().absolute()
     record = output.with_suffix(".json")
     if not source.name.lower().endswith((".nii", ".nii.gz")):
-        raise ValueError("input_path must be a scalar 3D NIfTI (.nii or .nii.gz)")
+        raise ValueError("image_path must be a scalar 3D NIfTI (.nii or .nii.gz)")
     if output.suffix.lower() != ".npy":
         raise ValueError("output_path must end in .npy")
     if type(overwrite) is not bool:
@@ -134,7 +134,7 @@ def prepare_volume(
     if metadata.get("Modality") != "CT" or metadata.get("IntensityUnits") != "HU":
         raise ValueError("Metadata must establish Modality=CT and IntensityUnits=HU")
 
-    image = read_monai_volume(source, role="input_path")
+    image = read_monai_volume(source, role="image_path")
     affine = image.affine
     basis = affine[:3, :3]
     spacing = np.linalg.norm(basis, axis=0)

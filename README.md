@@ -53,7 +53,7 @@ For a CT documented in Hounsfield units (HU) and millimeters, save `{"Modality":
 import numpy as np
 from merlin_mlx import run
 
-result = run(input_path="ct.nii.gz", metadata_path="ct.json", output_dir="features")
+result = run(image_path="ct.nii.gz", metadata_path="ct.json", output_dir="features")
 with np.load(result["outputs"]["features"]) as features:
     vector = features["pooled"][0, 0]
     print(vector.shape)  # (2048,)
@@ -66,7 +66,7 @@ The [image encoder weights](https://huggingface.co/MedMLX/merlin) download on fi
 
 | Argument | Use |
 | :--- | :--- |
-| `input_path` | One scalar 3D `.nii` or `.nii.gz` file, or a prepared float32 `.npy` tensor shaped `(B, 1, H, W, D)` with values from 0 to 1. Other values, such as raw HU, are refused. |
+| `image_path` | One scalar 3D `.nii` or `.nii.gz` file, or a prepared float32 `.npy` tensor shaped `(B, 1, H, W, D)` with values from 0 to 1. Other values, such as raw HU, are refused. |
 | `metadata_path` | Required for NIfTI only. Supply a JSON file with `Modality` set to `CT` and `IntensityUnits` set to `HU`. Include `SpatialUnits` set to `mm` if the header omits units. |
 | `output_dir` | Directory for `features.npz`, `phenotypes.csv` and `features.json`, outside the weights directory |
 | `output_selection` | `"all"` saves the vector and four grids. `"pooled"` saves only the vector. Both save the phenotypes. |
@@ -97,14 +97,14 @@ from merlin_mlx import load_model
 with load_model() as model:
     for case in ("ct-a", "ct-b"):
         model.run(
-            input_path=f"{case}.nii.gz",
+            image_path=f"{case}.nii.gz",
             metadata_path=f"{case}.json",
             output_dir=f"features/{case}",
             output_selection="pooled",
         )
 ```
 
-To save a prepared tensor for reuse, run `python -m merlin_mlx.prepare ct.nii.gz --metadata ct.json --output prepared.npy`. Pass `input_path="prepared.npy"` and omit `metadata_path`.
+To save a prepared tensor for reuse, run `python -m merlin_mlx.prepare ct.nii.gz --metadata ct.json --output prepared.npy`. Pass `image_path="prepared.npy"` and omit `metadata_path`.
 
 ### Five-year disease risk
 
@@ -113,12 +113,12 @@ Stanford fine-tuned a separate copy of the encoder to predict whether a patient 
 ```python
 from merlin_mlx.five_year import run
 
-result = run(input_path="ct.nii.gz", metadata_path="ct.json", output_dir="risk")
+result = run(image_path="ct.nii.gz", metadata_path="ct.json", output_dir="risk")
 for item in result["details"]["predictions"][0]:
     print(item["disease"], item["probability"])
 ```
 
-It takes the same `input_path`, `metadata_path`, `weights_path` and `overwrite` arguments. It writes `predictions.json` with the report fields of `features.json` and, for each scan, the probabilities of cardiovascular disease, ischemic heart disease, hypertension, diabetes mellitus, chronic kidney disease and osteoporosis. `merlin_mlx.five_year.load_model()` reuses one encoder across scans, like `load_model()`.
+It takes the same `image_path`, `metadata_path`, `weights_path` and `overwrite` arguments. It writes `predictions.json` with the report fields of `features.json` and, for each scan, the probabilities of cardiovascular disease, ischemic heart disease, hypertension, diabetes mellitus, chronic kidney disease and osteoporosis. `merlin_mlx.five_year.load_model()` reuses one encoder across scans, like `load_model()`.
 
 - **Intended patients** — Merlin learned each disease from patients without that diagnosis when the scan was acquired. A probability applies to a patient not yet diagnosed with that disease.
 
@@ -130,7 +130,7 @@ Merlin learned to match each CT with its radiology report. `merlin-text` places 
 from merlin_mlx import run
 from merlin_mlx.text import run as embed_text
 
-scan = run(input_path="ct.nii.gz", metadata_path="ct.json", output_dir="features", output_selection="pooled")
+scan = run(image_path="ct.nii.gz", metadata_path="ct.json", output_dir="features", output_selection="pooled")
 result = embed_text(
     text=["cirrhosis", "normal liver", "ascites"],
     features_path=scan["outputs"]["features"],
@@ -150,7 +150,7 @@ print(result["details"]["similarity"][0])  # one cosine similarity per text
 ```python
 from merlin_mlx.report import run as draft_report
 
-result = draft_report(input_path="ct.nii.gz", metadata_path="ct.json", output_dir="report")
+result = draft_report(image_path="ct.nii.gz", metadata_path="ct.json", output_dir="report")
 print(open(result["outputs"]["report"]).read())
 ```
 
@@ -182,10 +182,10 @@ medmlx describe merlin
 Run these commands from the folder with your scan and metadata.
 
 ```sh
-medmlx run merlin input_path=ct.nii.gz metadata_path=ct.json output_dir=outputs/cli-features
-medmlx run merlin-five-year input_path=ct.nii.gz metadata_path=ct.json output_dir=outputs/cli-risk
+medmlx run merlin image_path=ct.nii.gz metadata_path=ct.json output_dir=outputs/cli-features
+medmlx run merlin-five-year image_path=ct.nii.gz metadata_path=ct.json output_dir=outputs/cli-risk
 medmlx run merlin-text 'text:=["cirrhosis","normal liver"]' features_path=outputs/cli-features/features.npz output_dir=outputs/cli-text
-medmlx run merlin-report input_path=ct.nii.gz metadata_path=ct.json output_dir=outputs/cli-report
+medmlx run merlin-report image_path=ct.nii.gz metadata_path=ct.json output_dir=outputs/cli-report
 ```
 
 With `medmlx` and `merlin-mlx` installed in the same Python environment, [start a supervised cohort](https://github.com/MedMLX/medmlx/blob/v0.17.0/docs/workflows.md#run-a-cohort) for per-case results and errors.
@@ -194,7 +194,7 @@ With `medmlx` and `merlin-mlx` installed in the same Python environment, [start 
 import medmlx
 
 cases = [
-    dict(input_path=f"{case}.nii.gz", metadata_path=f"{case}.json",
+    dict(image_path=f"{case}.nii.gz", metadata_path=f"{case}.json",
          output_dir=f"features/{case}", output_selection="pooled")
     for case in ("ct-a", "ct-b")
 ]
